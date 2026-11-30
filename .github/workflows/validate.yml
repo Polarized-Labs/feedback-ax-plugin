@@ -17,7 +17,7 @@ jobs:
   manifest-and-scripts:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Check shell scripts with shellcheck
         run: shellcheck -S warning plugins/feedbackax/scripts/*.sh
@@ -51,7 +51,7 @@ jobs:
   cli-tests:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
@@ -67,7 +67,7 @@ jobs:
   secrets-scan:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Run gitleaks
