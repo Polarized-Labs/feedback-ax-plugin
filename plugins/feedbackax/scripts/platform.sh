@@ -36,3 +36,4 @@ if [ "$os" = "linux" ]; then
 fi
 
 FX_ASSET="feedbackax-$os-$arch$libc$FX_EXT"
+export FX_ASSET FX_EXT

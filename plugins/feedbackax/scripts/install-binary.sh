@@ -3,7 +3,7 @@ set -u
 VERSION="${1:-}"
 [ -n "$VERSION" ] || exit 0
 
-ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)}"
+ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)}"
 DATA="${CLAUDE_PLUGIN_DATA:-$HOME/.claude/plugins/data/feedbackax-feedback-ax}"
 
 # shellcheck source=./platform.sh
@@ -70,12 +70,12 @@ ln -sfn "$DEST_DIR" "$DATA/bin/current" 2>/dev/null || true
 # Keep the two newest versioned dirs so concurrent sessions on the prior version keep running.
 count=0
 # shellcheck disable=SC2012
-for name in $(ls -1t "$DATA/bin" 2>/dev/null); do
+ls -1t "$DATA/bin" 2>/dev/null | while IFS= read -r name; do
   [ "$name" = "current" ] && continue
   [ "$name" = "$VERSION" ] && { count=$((count + 1)); continue; }
   count=$((count + 1))
   if [ "$count" -gt 2 ]; then
-    rm -rf "$DATA/bin/$name"
+    rm -rf "${DATA:?}/bin/$name"
   fi
 done
 
