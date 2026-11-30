@@ -12,7 +12,7 @@
     "build": "bun build ./src/index.ts --compile --minify --outfile ../dist/feedbackax"
   },
   "devDependencies": {
-    "@types/node": "^22.15.0",
+    "@types/node": "^26.6.11",
     "typescript": "^5.8.3"
   }
 }
