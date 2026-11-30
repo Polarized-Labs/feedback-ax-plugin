@@ -7,7 +7,7 @@ import { normWs, safeParse } from "../core/pairing.ts";
 import type { Commit } from "../core/types.ts";
 import { isHeld } from "./lock.ts";
 import { activeHomePointer, defaultHome, ensureDir, home, loadConfig, logLine, paths, readJson, writeAtomic } from "./paths.ts";
-import { ingest, recentSessionsWithFailures, sessionFiles, subagentFiles, type State } from "./session.ts";
+import { ingest, recentSessionsWithFailures, sessionFiles, subagentFiles, unreportedFailures, type State } from "./session.ts";
 
 const EVENT_NAMES: Record<string, string> = {
   "session-start": "SessionStart",
@@ -97,7 +97,7 @@ async function dailyNudge(currentSessionId: string, nowMs = Date.now()): Promise
   if (sessions.length === 0) return undefined;
 
   const parts = sessions.slice(0, 3).map((st) => {
-    const fails = Object.values(st.failures)
+    const fails = unreportedFailures(st)
       .slice(0, 4)
       .map((f) => {
         const lastId = f.tool_use_ids[f.tool_use_ids.length - 1];
@@ -256,7 +256,11 @@ export async function runHook(arg: string): Promise<void> {
       const envFile = process.env.CLAUDE_ENV_FILE;
       if (envFile) {
         const binDir = paths.binCurrent().replace(/'/g, `'\\''`);
-        appendFileSync(envFile, `export PATH='${binDir}':"$PATH"\nexport FEEDBACKAX_SESSION_ID='${sid.replace(/'/g, "")}'\n`);
+        const homeDir = home().replace(/'/g, `'\\''`);
+        appendFileSync(
+          envFile,
+          `export PATH='${binDir}':"$PATH"\nexport FEEDBACKAX_HOME='${homeDir}'\nexport FEEDBACKAX_SESSION_ID='${sid.replace(/'/g, "")}'\n`,
+        );
       }
       out = JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: sessionStartContext(sid) } });
     } else if (name === "Stop" && payload.stop_hook_active !== true) {

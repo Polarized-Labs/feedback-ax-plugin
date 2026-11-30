@@ -4,10 +4,11 @@ import { join } from "node:path";
 import { anomalyItemHash, eventItemHash, fromHex, genesisHash, hex, lineItemHash, nextHead, sha256, sourceIdOf } from "../core/hash.ts";
 import { signCommit } from "../core/sign.ts";
 import type { ChainName, Commit, CommitItem, ItemKind } from "../core/types.ts";
-import { loadSigner } from "./keys.ts";
+import { loadSigner, hmacKey } from "./keys.ts";
 import { acquire } from "./lock.ts";
-import { readChain } from "./logs.ts";
+import { readChain, readFrames } from "./logs.ts";
 import { appendPrivate, ensureDir, paths, PLUGIN_VERSION, readJson, writeAtomic } from "./paths.ts";
+import { Redactor } from "./redact.ts";
 
 const PREFIX_BYTES = 4096;
 
@@ -44,6 +45,7 @@ export type State = {
   key_id: string;
   failures: Record<string, FailureInfo>;
   nudged: Record<string, number>;
+  reported_tool_use_ids?: string[];
   created_at: string;
   updated_at: string;
 };
@@ -68,6 +70,7 @@ export function newState(sessionId: string, keyId: string): State {
     key_id: keyId,
     failures: {},
     nudged: {},
+    reported_tool_use_ids: [],
     created_at: now,
     updated_at: now,
   };
@@ -334,15 +337,100 @@ export function findSessionByToolUseId(toolUseId: string): string | undefined {
   return undefined;
 }
 
+export function unreportedFailures(st: State): FailureInfo[] {
+  const reported = new Set(st.reported_tool_use_ids ?? []);
+  const out: FailureInfo[] = [];
+  for (const f of Object.values(st.failures)) {
+    const remaining = f.tool_use_ids.filter((id) => !reported.has(id));
+    if (remaining.length > 0 || f.tool_use_ids.length === 0) {
+      out.push({ ...f, tool_use_ids: remaining });
+    }
+  }
+  return out;
+}
+
+export function markReported(sessionId: string, toolUseIds: string[]): void {
+  const ids = toolUseIds.filter(Boolean);
+  if (ids.length === 0) return;
+  const f = sessionFiles(sessionId);
+  if (!existsSync(f.state)) return;
+  const release = acquire(f.lock, 4000);
+  if (!release) return;
+  try {
+    const st = loadState(sessionId);
+    if (!st) return;
+    const merged = new Set([...(st.reported_tool_use_ids ?? []), ...ids]);
+    st.reported_tool_use_ids = [...merged];
+    st.updated_at = new Date().toISOString();
+    writeAtomic(f.state, JSON.stringify(st));
+  } finally {
+    release();
+  }
+}
+
 export function recentSessionsWithFailures(maxAgeMs: number, currentSessionId?: string): State[] {
   const cutoff = Date.now() - maxAgeMs;
   const states: State[] = [];
   for (const { id, mtime } of listSessionEntries()) {
     if (mtime < cutoff) continue;
     const st = loadState(id);
-    if (!st || Object.keys(st.failures).length === 0) continue;
+    if (!st || unreportedFailures(st).length === 0) continue;
     states.push(st);
   }
   if (!currentSessionId) return states;
   return states.sort((a, b) => (a.session_id === currentSessionId ? -1 : b.session_id === currentSessionId ? 1 : 0));
+}
+
+export type FailureRecord = {
+  session_id: string;
+  tool_use_id: string;
+  timestamp: string;
+  tool_name: string;
+  operation: string;
+  error: string;
+  reported: boolean;
+};
+
+export function listRecentFailures(opts: { hours?: number; sessionId?: string; includeReported?: boolean } = {}): FailureRecord[] {
+  const hours = opts.hours ?? 24;
+  const cutoff = Date.now() - hours * 3_600_000;
+  const entries = opts.sessionId
+    ? [{ id: opts.sessionId, mtime: Date.now() }]
+    : listSessionEntries().filter((e) => e.mtime >= cutoff);
+
+  const redactor = new Redactor(hmacKey());
+  const out: FailureRecord[] = [];
+  for (const { id } of entries) {
+    const st = loadState(id);
+    if (!st) continue;
+    const reported = new Set(st.reported_tool_use_ids ?? []);
+    const { frames } = readFrames(sessionFiles(id).events);
+    for (const fr of frames) {
+      if (fr.event !== "PostToolUseFailure") continue;
+      let payload: any;
+      try {
+        payload = JSON.parse(fr.raw.toString("utf8"));
+      } catch {
+        continue;
+      }
+      const cmd = typeof payload.tool_input?.command === "string" ? payload.tool_input.command : "";
+      if (/\b(feedbackax|fx\.sh)\b/.test(cmd)) continue;
+      const tid = typeof payload.tool_use_id === "string" ? payload.tool_use_id : "";
+      const isRep = tid ? reported.has(tid) : false;
+      if (isRep && !opts.includeReported) continue;
+      const tool = String(payload.tool_name ?? "unknown");
+      const rawOp = tool === "Bash" ? cmd : JSON.stringify(payload.tool_input ?? {}).slice(0, 200);
+      const rawErr = String(payload.error ?? "").slice(0, 400);
+      out.push({
+        session_id: st.session_id,
+        tool_use_id: tid,
+        timestamp: fr.t_hook,
+        tool_name: tool,
+        operation: redactor.scrub(rawOp, "operation", []).slice(0, 200),
+        error: redactor.scrub(rawErr, "error", []).replace(/\s+/g, " ").trim().slice(0, 300),
+        reported: isRep,
+      });
+    }
+  }
+  return out.sort((a, b) => (a.timestamp < b.timestamp ? 1 : a.timestamp > b.timestamp ? -1 : 0));
 }

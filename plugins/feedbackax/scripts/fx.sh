@@ -11,6 +11,7 @@ fi
 
 BIN="$DATA/bin/$VERSION/feedbackax$FX_EXT"
 if [ -n "$VERSION" ] && [ -x "$BIN" ]; then
+  export CLAUDE_PLUGIN_DATA="$DATA"
   exec "$BIN" "$@"
 fi
 

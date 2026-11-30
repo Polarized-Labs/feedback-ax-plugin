@@ -19,6 +19,7 @@ const lazy = {
 const USAGE = `feedbackax ${PLUGIN_VERSION}
   install  [--endpoint URL] [--upload hash|none]   create device key and register it
   hook <Event>                                    run by Claude Code on each hook event
+  failures [--hours N] [--session ID] [--all] [--json]  list recent tool failures across sessions
   report   --product P --type T --summary S [--tool-use-id ID]... [--last-failures N]
            [--operation O] [--error E] [--details D] [--agent A] [--session ID]
            [--no-evidence] [--dry-run | --yes] [--full]
@@ -38,7 +39,7 @@ async function sessionArg(v: string | undefined, toolUseIds: string[] = []): Pro
   return sid;
 }
 
-const VALUE_OPTS = new Set(["--session", "--tool-use-id", "--last-failures", "--product", "--type", "--summary", "--details", "--operation", "--error", "--agent", "--send", "--bundle", "--endpoint", "--upload"]);
+const VALUE_OPTS = new Set(["--session", "--tool-use-id", "--last-failures", "--hours", "--product", "--type", "--summary", "--details", "--operation", "--error", "--agent", "--send", "--bundle", "--endpoint", "--upload"]);
 function glueValues(args: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -153,6 +154,36 @@ async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    case "failures": {
+      const { values } = parseArgs({
+        args: rest,
+        options: {
+          hours: { type: "string" },
+          session: { type: "string" },
+          all: { type: "boolean" },
+          json: { type: "boolean" },
+        },
+      });
+      const hours = values.hours !== undefined ? Number(values.hours) : 24;
+      if (!Number.isFinite(hours) || hours <= 0) throw new Error("--hours must be a positive number");
+      const { listRecentFailures } = await lazy.session();
+      const items = listRecentFailures({ hours, sessionId: values.session, includeReported: Boolean(values.all) });
+      if (values.json) {
+        console.log(JSON.stringify({ hours, count: items.length, failures: items }, null, 2));
+        return 0;
+      }
+      if (items.length === 0) {
+        console.log(values.all ? `no failures recorded in the last ${hours}h.` : `no unreported failures in the last ${hours}h.`);
+        return 0;
+      }
+      for (const f of items) {
+        const tag = f.reported ? " [reported]" : "";
+        console.log(`${f.timestamp}  session=${f.session_id}  tool_use_id=${f.tool_use_id || "-"}  ${f.tool_name}${tag}`);
+        if (f.operation) console.log(`  op:  ${f.operation}`);
+        if (f.error) console.log(`  err: ${f.error}`);
+      }
+      return 0;
+    }
     case "verify": {
       const { values } = parseArgs({ args: rest, options: { session: { type: "string" }, bundle: { type: "string" }, json: { type: "boolean" }, "no-sweep": { type: "boolean" } } });
       const { checkHashes, checkToolCalls } = await lazy.evidence();
@@ -205,7 +236,7 @@ async function main(argv: string[]): Promise<number> {
         const b = loadBundle(values.send);
         const r = await submitBundle(b);
         console.log(sentText(r.json, values.full));
-        return r.status === 201 ? 0 : 1;
+        return r.status === 200 || r.status === 201 ? 0 : 1;
       }
       const toolUseIds = values["tool-use-id"] ?? [];
       const session = values["no-evidence"] ? values.session : await sessionArg(values.session, toolUseIds);
@@ -234,7 +265,7 @@ async function main(argv: string[]): Promise<number> {
       }
       const r = await submitBundle(b);
       console.log(sentText(r.json, values.full));
-      return r.status === 201 ? 0 : 1;
+      return r.status === 200 || r.status === 201 ? 0 : 1;
     }
     default:
       console.log(USAGE);

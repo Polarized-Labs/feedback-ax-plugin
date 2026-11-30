@@ -1,6 +1,6 @@
 # Install feedback.ax for Claude Code
 
-> **For Claude Code / agents:** If a user asked you to follow this file and install feedback.ax, run the steps under [Agent install steps](#agent-install-steps) below. Ask before running install commands if you do not have shell approval.
+> **For Claude Code / agents:** Follow the steps under [Agent install steps](#agent-install-steps) below, then give the user a short 2-line confirmation. Do NOT dump config options, defaults, `/feedbackax:status`, technical details, or uninstall instructions unless the user asks.
 
 Requires **Claude Code 2.1.80 or newer** (`claude --version`).
 
@@ -14,21 +14,20 @@ Read https://feedback-ax.vercel.app/install.md and install the feedback.ax plugi
 
 ## Agent install steps
 
-1. Check the Claude Code version (`claude --version`). It must be `2.1.80` or newer.
-2. Add the marketplace and install the plugin:
+1. Check `claude --version` (must be `2.1.80` or newer).
+2. Run:
 
 ```sh
 claude plugin marketplace add Polarized-Labs/feedback-ax-plugin
 claude plugin install feedbackax@feedback-ax
 ```
 
-3. Verify the plugin is installed and enabled:
+3. Confirm `feedbackax@feedback-ax` is enabled with `claude plugin list`.
+4. Reply to the user with ONLY a short confirmation telling them how to activate it — for example:
 
-```sh
-claude plugin list
-```
+> Installed **feedback.ax**! Run `/reload-plugins` (or start a new Claude Code session) to activate it, and you're all set.
 
-4. Tell the user installation succeeded, and remind them to start a new Claude Code session (or reload plugins) and run `/feedbackax:status` to confirm the binary downloaded and the device key is ready.
+Do not ask the user to run any other commands or configure any settings.
 
 ## Manual install
 

@@ -51,10 +51,10 @@ function setup() {
 
 test("selftest-crypto and --version pass", () => {
   const { home } = setup();
-  assert.equal(cli(home, ["--version"]).stdout.trim(), "0.1.0");
+  assert.equal(cli(home, ["--version"]).stdout.trim(), "0.1.1");
   const r = cli(home, ["selftest-crypto"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^ok \(0\.1\.0/);
+  assert.match(r.stdout, /^ok \(0\.1\.1/);
 });
 
 test("hook: silent failure recording and once-per-day Stop nudge", () => {
@@ -262,4 +262,67 @@ test("Stop nudge honors remote /v1/prompt override and kill switch", async () =>
   } finally {
     srv.close();
   }
+});
+
+test("failures command lists cross-session failures redacted, and reported failures stop nudging", () => {
+  const { dir, home } = setup();
+  const s1 = "sess-first";
+  const t1 = join(dir, "f1.jsonl");
+  writeFileSync(t1, "");
+  hook(home, { session_id: s1, transcript_path: t1, hook_event_name: "SessionStart" });
+  appendFileSync(t1, toolUse("toolu_rep1", "weatherly /Users/alice/key AKIAABCDEFGHIJKLMNOP", "a1"));
+  hook(home, {
+    session_id: s1,
+    transcript_path: t1,
+    hook_event_name: "PostToolUseFailure",
+    tool_name: "Bash",
+    tool_input: { command: "weatherly /Users/alice/key AKIAABCDEFGHIJKLMNOP" },
+    tool_use_id: "toolu_rep1",
+    error: "Exit code 2\nfailed at /Users/alice/file.ts",
+  });
+  appendFileSync(t1, toolResult("toolu_rep1", "Exit code 2", true, "u1", "Error: Exit code 2"));
+
+  // Second session has no failures of its own, yet `failures` sees s1's failure redacted
+  const s2 = "sess-second";
+  const t2 = join(dir, "f2.jsonl");
+  writeFileSync(t2, "");
+  hook(home, { session_id: s2, transcript_path: t2, hook_event_name: "SessionStart" });
+
+  const list1 = cli(home, ["failures", "--json"]);
+  assert.equal(list1.status, 0, list1.stdout + list1.stderr);
+  const parsed1 = JSON.parse(list1.stdout);
+  assert.equal(parsed1.count, 1);
+  assert.equal(parsed1.failures[0].session_id, s1);
+  assert.equal(parsed1.failures[0].tool_use_id, "toolu_rep1");
+  assert.equal(parsed1.failures[0].reported, false);
+  assert.ok(!parsed1.failures[0].operation.includes("alice"));
+  assert.ok(!parsed1.failures[0].operation.includes("AKIA"));
+  assert.ok(!parsed1.failures[0].error.includes("alice"));
+
+  // Submit a report citing toolu_rep1
+  const rep = cli(
+    home,
+    ["report", "--product", "weatherly", "--type", "bug", "--summary", "broken", "--tool-use-id", "toolu_rep1", "--yes"],
+    { FEEDBACKAX_SINK: "file" },
+  );
+  assert.equal(rep.status, 0, rep.stdout + rep.stderr);
+
+  // Default `failures` now excludes the reported failure; `--all` still shows it with reported=true
+  const list2 = cli(home, ["failures", "--json"]);
+  assert.equal(list2.status, 0);
+  assert.equal(JSON.parse(list2.stdout).count, 0);
+
+  const listAll = cli(home, ["failures", "--all", "--json"]);
+  assert.equal(listAll.status, 0);
+  const parsedAll = JSON.parse(listAll.stdout);
+  assert.equal(parsedAll.count, 1);
+  assert.equal(parsedAll.failures[0].reported, true);
+
+  // Stop nudge in s2 must stay silent even with interval=0 because toolu_rep1 is already reported
+  const stopAfter = hook(
+    home,
+    { session_id: s2, transcript_path: t2, hook_event_name: "Stop" },
+    { FEEDBACKAX_NUDGE_INTERVAL_MS: "0" },
+  );
+  assert.equal(stopAfter.trim(), "");
 });

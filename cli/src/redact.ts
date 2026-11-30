@@ -42,7 +42,7 @@ const SECRET_FILE_HIT = /(^|\n|\\n|"|\/)\.env[^/\s:"]*:/;
 const searchHitsSecret = (input: any, output: unknown) =>
   SECRET_PATH.test(String(input?.path ?? "")) || /\.env|\.pem|\.key|credentials/i.test(String(input?.glob ?? "")) || SECRET_FILE_HIT.test(typeof output === "string" ? output : JSON.stringify(output ?? ""));
 
-type Rule = { id: string; re: RegExp; group?: number };
+type Rule = { id: string; re: RegExp; group?: number; replacement?: string };
 
 const KEY_NAME_RULES: Rule[] = [
   { id: "json_secret_key", re: /"([A-Za-z0-9_-]*(?:password|passwd|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|access[_-]?key)[A-Za-z0-9_-]*)"\s*:\s*"((?:[^"\\]|\\.){4,})"/gi, group: 2 },
@@ -70,6 +70,8 @@ const PII_RULES: Rule[] = [
   { id: "phone", re: /(?<![\w.:\/-])(\+?1[ .-]?)?\(?\d{3}\)?[ .-]\d{3}[ .-]\d{4}(?![\w-])/g },
   { id: "card_number", re: /(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)/g },
   { id: "ipv4", re: /(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)(?![\d.])/g },
+  { id: "home_path", re: /(?<![A-Za-z0-9_.-])\/(?:Users|home)\/[^/\s"'\\]+/g, replacement: "~" },
+  { id: "home_path", re: /[A-Za-z]:\\+Users\\+[^\\\s"'/]+/g, replacement: "~" },
 ];
 
 function luhn(digits: string) {
@@ -163,8 +165,28 @@ export class Redactor {
         if (!secret) return match;
         const at = match.lastIndexOf(secret);
         manifest.push({ field, start: offset + at, end: offset + at + secret.length, rule_id: rule.id, hmac: this.mac(secret) });
-        return match.slice(0, at) + `[REDACTED:${rule.id}]` + match.slice(at + secret.length);
+        const repl = rule.replacement ?? `[REDACTED:${rule.id}]`;
+        return match.slice(0, at) + repl + match.slice(at + secret.length);
       });
+    }
+    return text;
+  }
+
+  private scrubHomeDir(text: string, field: string, manifest: RedactionSpan[]): string {
+    const dir = (process.env.HOME || process.env.USERPROFILE || "").replace(/[\\/]+$/, "");
+    if (!dir || dir.length <= 1) return text;
+    for (const form of new Set([dir, JSON.stringify(dir).slice(1, -1)])) {
+      let at = text.indexOf(form);
+      while (at >= 0) {
+        const next = text[at + form.length];
+        if (next === undefined || /[\s"'\\/,:;)]/.test(next)) {
+          manifest.push({ field, start: at, end: at + form.length, rule_id: "home_path", hmac: this.mac(dir) });
+          text = text.slice(0, at) + "~" + text.slice(at + form.length);
+          at = text.indexOf(form, at + 1);
+        } else {
+          at = text.indexOf(form, at + form.length);
+        }
+      }
     }
     return text;
   }
@@ -176,6 +198,7 @@ export class Redactor {
     text = this.applyRules(text, KEY_NAME_RULES, field, manifest);
     text = this.applyRules(text, PATTERN_RULES, field, manifest);
     text = this.applyRules(text, [ENTROPY_RULE], field, manifest, this.scanFilter);
+    text = this.scrubHomeDir(text, field, manifest);
     text = this.applyRules(text, PII_RULES, field, manifest, this.scanFilter);
     return text;
   }

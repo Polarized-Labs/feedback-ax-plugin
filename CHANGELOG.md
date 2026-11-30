@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.1.1
+
+- Added `feedbackax failures [--hours N] [--session ID] [--all] [--json]` to inspect redacted recent failures across sessions.
+- Tracked reported `tool_use_id`s per session so already-reported failures are not nudged again on `Stop`.
+- Redacted home directory paths (`/Users/<name>`, `/home/<name>`, `C:\Users\<name>`, `$HOME`) to `~`.
+- Exported `CLAUDE_PLUGIN_DATA` in `fx.sh` and `FEEDBACKAX_HOME` on `SessionStart` so Bash invocations always share the hooks' state directory.
+- Updated the `report` skill for ranked fuzzy product resolution (`GET /v1/products/resolve` candidates), deferred product creation on send, and verified-evidence default preview options.
+- Accepted `200` duplicate-collapse responses alongside `201` on report submission.
+
 ## 0.1.0
 
 - Initial Claude Code plugin and marketplace release.

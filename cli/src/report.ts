@@ -9,7 +9,7 @@ import { hmacKey } from "./keys.ts";
 import { readChain, readCommits, readFrames } from "./logs.ts";
 import { ensureDir, home, loadConfig, writeAtomic } from "./paths.ts";
 import { Redactor, type StructuralContext } from "./redact.ts";
-import { findSessionByToolUseId, ingest, loadState, sessionFiles } from "./session.ts";
+import { findSessionByToolUseId, ingest, loadState, markReported, sessionFiles } from "./session.ts";
 import { drainOnce, postJson } from "./uploader.ts";
 import { fileLines } from "./verify.ts";
 
@@ -283,5 +283,13 @@ export async function submitBundle(b: Bundle) {
   }
   const cfg = loadConfig();
   const body = b.evidence ? { ...b.report, evidence: b.evidence } : { ...b.report };
-  return postJson(`${cfg.endpoint}/v1/feedback`, body, 15000);
+  const res = await postJson(`${cfg.endpoint}/v1/feedback`, body, 15000);
+  if ((res.status === 200 || res.status === 201) && b.evidence && b.evidence.anchors.length > 0) {
+    try {
+      markReported(b.evidence.session_id, b.evidence.anchors);
+    } catch {
+      // non-fatal
+    }
+  }
+  return res;
 }

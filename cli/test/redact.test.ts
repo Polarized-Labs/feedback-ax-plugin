@@ -33,9 +33,31 @@ test("every seeded secret is redacted", () => {
 });
 
 test("benign ids and hashes are kept", () => {
-  for (const s of ["toolu_01XvvGxw8sJqtvD4cfh6Exrf", "3a158ad7a9aa5676893ebf9c7def50d7414e898fb2f5e22f0e7f909694179821", "8f2c1a0e-1b2c-4d5e-8f90-123456789abc", "/Users/someone/project/src/file.ts", "Exit code 1"]) {
+  for (const s of ["toolu_01XvvGxw8sJqtvD4cfh6Exrf", "3a158ad7a9aa5676893ebf9c7def50d7414e898fb2f5e22f0e7f909694179821", "8f2c1a0e-1b2c-4d5e-8f90-123456789abc", "/tmp/project/src/file.ts", "Exit code 1"]) {
     assert.equal(r.scrub(s, "f", []), s, s);
   }
+});
+
+test("home directory paths are collapsed to ~ across platforms and $HOME", () => {
+  assert.equal(r.scrub("/Users/alice/project/src/file.ts", "f", []), "~/project/src/file.ts");
+  assert.equal(r.scrub("/home/bob/.config/app.json", "f", []), "~/.config/app.json");
+  assert.equal(r.scrub("C:\\Users\\carol\\code\\app.ts", "f", []), "~\\code\\app.ts");
+
+  const prev = process.env.HOME;
+  try {
+    process.env.HOME = "/var/home/runner";
+    assert.equal(r.scrub("/var/home/runner/work/app.ts", "f", []), "~/work/app.ts");
+  } finally {
+    if (prev === undefined) delete process.env.HOME;
+    else process.env.HOME = prev;
+  }
+
+  // Full item pass keeps the scrubbed item instead of dropping on rescan
+  const hook = JSON.stringify({ hook_event_name: "PostToolUseFailure", tool_name: "Bash", tool_input: { command: "/Users/alice/bin/weatherly" }, error: "failed in /Users/alice/work" });
+  const out = r.item(hook, "hook_frame", ctx);
+  assert.equal(out.dropped, undefined);
+  assert.ok(!out.text.includes("alice"));
+  assert.ok(out.text.includes("~/bin/weatherly"));
 });
 
 test("manifest records HMACs, never plaintext secrets", () => {

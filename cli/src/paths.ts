@@ -2,7 +2,7 @@ import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const PLUGIN_VERSION = "0.1.0";
+export const PLUGIN_VERSION = "0.1.1";
 
 export const defaultHome = () => join(homedir(), ".feedbackax");
 export const activeHomePointer = () => join(defaultHome(), "active-home");
