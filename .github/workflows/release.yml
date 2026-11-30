@@ -109,6 +109,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "${GITHUB_REF_NAME}" \
+            --repo "${GITHUB_REPOSITORY}" \
             artifacts/feedbackax-* \
             artifacts/SHA256SUMS \
             --title "feedbackax ${GITHUB_REF_NAME}" \
