@@ -3,8 +3,17 @@ title = "feedback-ax-plugin gitleaks config"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
 description = "Synthetic secret patterns used in redaction unit tests"
 paths = [
   '''cli/test/redact\.test\.ts$''',
+]
+
+[[allowlists]]
+description = "Synthetic AWS access key fixture in session redaction test"
+paths = [
+  '''cli/test/session\.test\.ts$''',
+]
+regexes = [
+  '''AKIAABCDEFGHIJKLMNOP''',
 ]
