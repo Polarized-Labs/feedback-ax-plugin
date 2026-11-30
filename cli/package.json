@@ -1,0 +1,18 @@
+{
+  "name": "feedbackax",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "test": "node --no-warnings --test \"test/**/*.test.ts\"",
+    "typecheck": "tsc",
+    "build": "bun build ./src/index.ts --compile --minify --outfile ../dist/feedbackax"
+  },
+  "devDependencies": {
+    "@types/node": "^22.15.0",
+    "typescript": "^5.8.3"
+  }
+}

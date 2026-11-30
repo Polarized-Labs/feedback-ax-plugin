@@ -1,0 +1,75 @@
+name: Validate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  manifest-and-scripts:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check shell scripts with shellcheck
+        run: shellcheck -S warning plugins/feedbackax/scripts/*.sh
+
+      - name: Validate manifests and version alignment
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const mp = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
+            const pl = JSON.parse(fs.readFileSync("plugins/feedbackax/.claude-plugin/plugin.json", "utf8"));
+            const pkg = JSON.parse(fs.readFileSync("cli/package.json", "utf8"));
+            const hooks = JSON.parse(fs.readFileSync("plugins/feedbackax/hooks/hooks.json", "utf8"));
+            if (!mp.name || !mp.owner?.name || !Array.isArray(mp.plugins) || mp.plugins.length !== 1) throw new Error("invalid marketplace.json");
+            if (mp.plugins[0].version) throw new Error("marketplace entry must not duplicate version");
+            if (pl.version !== pkg.version) throw new Error(`version mismatch: plugin.json=${pl.version} cli/package.json=${pkg.version}`);
+            if (!hooks.hooks?.SessionStart || !hooks.hooks?.PreToolUse || !hooks.hooks?.Stop) throw new Error("missing required hooks");
+            console.log("manifests ok:", pl.name, pl.version);
+          '
+
+      - name: Verify hooks fail open without a binary
+        run: |
+          TMP=$(mktemp -d)
+          export CLAUDE_PLUGIN_ROOT="$PWD/plugins/feedbackax"
+          export CLAUDE_PLUGIN_DATA="$TMP/data"
+          export CLAUDE_ENV_FILE="$TMP/env"
+          for ev in SessionStart PreToolUse PostToolUse PostToolUseFailure SubagentStop Stop SessionEnd; do
+            echo '{"session_id":"test","hook_event_name":"'"$ev"'","tool_name":"Bash","tool_input":{"command":"echo hi"}}' \
+              | sh plugins/feedbackax/scripts/hook.sh "$ev"
+          done
+
+  cli-tests:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: cli/package-lock.json
+      - working-directory: cli
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          node --no-warnings src/index.ts selftest-crypto
+
+  secrets-scan:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

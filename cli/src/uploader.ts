@@ -1,0 +1,158 @@
+import { readFileSync, readdirSync, renameSync, statSync, unlinkSync } from "node:fs";
+import { join } from "node:path";
+import type { Commit } from "../core/types.ts";
+import { ensureDeviceKey } from "./keys.ts";
+import { acquire } from "./lock.ts";
+import { ensureDir, loadConfig, logLine, paths, saveConfig, writeAtomic } from "./paths.ts";
+
+const MAX_AGE_MS = 24 * 3600 * 1000;
+const BATCH = 100;
+const RETRYABLE_STATUS = new Set([408, 425, 429]);
+
+export const isRetryableStatus = (status: number) => status >= 500 || RETRYABLE_STATUS.has(status);
+
+export async function postJson(url: string, body: unknown, timeoutMs = 5000): Promise<{ status: number; json: any }> {
+  if (process.env.FEEDBACKAX_SINK === "file") {
+    ensureDir(paths.sink());
+    const pathname = new URL(url).pathname.replace(/^\/+/, "").replace(/\//g, "_");
+    const name = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}-${pathname}.json`;
+    writeAtomic(join(paths.sink(), name), JSON.stringify({ url, body }, null, 2) + "\n");
+    if (url.endsWith("/v1/devices")) {
+      const dev = ensureDeviceKey();
+      return { status: 201, json: { device_id: dev.key_id, key_type: dev.key_type, weight: 0.1, created: true } };
+    }
+    if (url.endsWith("/v1/commits")) {
+      const commits = ((body as { commits?: Commit[] })?.commits ?? []);
+      return { status: 200, json: { results: commits.map((c) => ({ seq_to: c.seq_to, status: "stored" })) } };
+    }
+    const id = `rpt_sink_${Date.now()}`;
+    return {
+      status: 201,
+      json: {
+        report_id: id,
+        status_url: `file://${join(paths.sink(), name)}`,
+        verification: { tier: (body as { evidence?: unknown })?.evidence ? "verified" : "unverified", reasons: [] },
+      },
+    };
+  }
+
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json };
+}
+
+export async function ensureRegistered(force = false): Promise<string> {
+  const cfg = loadConfig();
+  const dev = ensureDeviceKey();
+  const reg = cfg.registered ?? {};
+  if (!force && reg[cfg.endpoint] === dev.key_id) return dev.key_id;
+  const { status, json } = await postJson(`${cfg.endpoint}/v1/devices`, { alg: dev.alg, public_key: dev.public_key, key_type: dev.key_type });
+  if (status !== 200 && status !== 201) throw new Error(`device registration failed: ${status} ${JSON.stringify(json)}`);
+  saveConfig({ registered: { ...reg, [cfg.endpoint]: json.device_id } });
+  return json.device_id;
+}
+
+function queued(): string[] {
+  try {
+    return readdirSync(paths.queue()).filter((n) => n.endsWith(".commit.json")).sort();
+  } catch {
+    return [];
+  }
+}
+
+function toDead(name: string, why: string) {
+  ensureDir(paths.dead());
+  try {
+    renameSync(join(paths.queue(), name), join(paths.dead(), name));
+  } catch {
+    // already moved or deleted
+  }
+  logLine(`uploader: ${name} -> dead (${why})`);
+}
+
+export async function drainOnce(onlySession?: string): Promise<boolean> {
+  const cfg = loadConfig();
+  if (cfg.upload === "none") return true;
+  await ensureRegistered();
+  const bySession = new Map<string, string[]>();
+  for (const n of queued()) {
+    const sid = n.slice(0, n.lastIndexOf(".", n.length - ".commit.json".length - 1));
+    if (onlySession && sid !== onlySession.replace(/[^A-Za-z0-9._-]/g, "_")) continue;
+    try {
+      if (Date.now() - statSync(join(paths.queue(), n)).mtimeMs > MAX_AGE_MS) {
+        toDead(n, "older than 24h");
+        continue;
+      }
+    } catch {
+      continue;
+    }
+    (bySession.get(sid) ?? bySession.set(sid, []).get(sid)!).push(n);
+  }
+  for (const names of bySession.values()) {
+    for (let i = 0; i < names.length; i += BATCH) {
+      const chunk = names.slice(i, i + BATCH);
+      const commits: Commit[] = [];
+      for (const n of chunk) {
+        try {
+          commits.push(JSON.parse(readFileSync(join(paths.queue(), n), "utf8")));
+        } catch {
+          toDead(n, "unreadable");
+        }
+      }
+      if (!commits.length) continue;
+      let { status, json } = await postJson(`${cfg.endpoint}/v1/commits`, { commits });
+      if (isRetryableStatus(status)) return false;
+      if ((json.results ?? []).some((r: { reason?: string }) => r.reason?.startsWith("unknown device"))) {
+        await ensureRegistered(true);
+        ({ status, json } = await postJson(`${cfg.endpoint}/v1/commits`, { commits }));
+        if (isRetryableStatus(status)) return false;
+      }
+      const results: { seq_to: number; status: string; reason?: string }[] = json.results ?? [];
+      for (const n of chunk) {
+        const seqTo = Number(n.split(".").at(-3));
+        const r = results.find((x) => x.seq_to === seqTo);
+        if (status >= 400 && !r) toDead(n, `${status} ${JSON.stringify(json).slice(0, 200)}`);
+        else if (!r) continue;
+        else if (r.status === "stored" || r.status === "duplicate") unlinkSync(join(paths.queue(), n));
+        else toDead(n, `${r.status}: ${r.reason ?? ""}`);
+      }
+    }
+  }
+  return true;
+}
+
+export async function runUploader() {
+  const release = acquire(paths.uploaderLock(), 0);
+  if (!release) return;
+  try {
+    let delay = 1000;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      let ok = false;
+      try {
+        ok = await drainOnce();
+      } catch (e) {
+        logLine(`uploader: ${(e as Error).message}`);
+      }
+      if (ok && queued().length === 0) {
+        await new Promise((r) => setTimeout(r, 300));
+        if (queued().length === 0) return;
+        continue;
+      }
+      await new Promise((r) => setTimeout(r, delay + Math.random() * delay * 0.3));
+      delay = Math.min(delay * 2, 300_000);
+    }
+  } finally {
+    release();
+  }
+}

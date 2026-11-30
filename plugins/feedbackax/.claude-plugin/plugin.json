@@ -1,0 +1,36 @@
+{
+  "name": "feedbackax",
+  "displayName": "feedback.ax",
+  "version": "0.1.0",
+  "description": "Report product problems agents hit, with evidence frozen as it happens. Hash-only during sessions; you approve every report.",
+  "author": {
+    "name": "feedback.ax",
+    "url": "https://feedback.ax"
+  },
+  "homepage": "https://feedback.ax",
+  "repository": "https://github.com/Polarized-Labs/feedback-ax-plugin",
+  "license": "MIT",
+  "keywords": ["feedback", "developer-tools", "hooks", "agent-experience"],
+  "privacyPolicyUrl": "https://feedback.ax/privacy",
+  "userConfig": {
+    "commitments_enabled": {
+      "type": "boolean",
+      "title": "Send signed hash commitments during sessions",
+      "description": "Sends ~300-byte signed hashes of tool calls and transcript lines to feedback.ax while you work. No content leaves during sessions.",
+      "default": true
+    },
+    "submit_mode": {
+      "type": "string",
+      "title": "Report submission",
+      "description": "ask: Claude may offer a report and must ask before sending. never: Claude never offers reports.",
+      "default": "ask",
+      "options": ["ask", "never"]
+    },
+    "endpoint": {
+      "type": "string",
+      "title": "feedback.ax API endpoint",
+      "description": "Change only for self-hosted or staging.",
+      "default": "https://feedback-ax.vercel.app"
+    }
+  }
+}

@@ -1,0 +1,114 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+env:
+  BUN_VERSION: "1.4.5"
+
+jobs:
+  check-tag:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME#v}"
+          PL_VER=$(node -p 'require("./plugins/feedbackax/.claude-plugin/plugin.json").version')
+          CLI_VER=$(node -p 'require("./cli/package.json").version')
+          if [ "$TAG" != "$PL_VER" ] || [ "$TAG" != "$CLI_VER" ]; then
+            echo "Tag v$TAG does not match plugin.json ($PL_VER) and cli/package.json ($CLI_VER)" >&2
+            exit 1
+          fi
+          echo "version=$TAG" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: check-tag
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - asset: feedbackax-darwin-arm64
+            target: bun-darwin-arm64
+            os: macos-14
+            smoke: ./dist/feedbackax-darwin-arm64
+          - asset: feedbackax-darwin-x64
+            target: bun-darwin-x64
+            os: macos-14
+            smoke: arch -x86_64 ./dist/feedbackax-darwin-x64
+          - asset: feedbackax-linux-x64
+            target: bun-linux-x64
+            os: ubuntu-24.04
+            smoke: ./dist/feedbackax-linux-x64
+          - asset: feedbackax-linux-arm64
+            target: bun-linux-arm64
+            os: ubuntu-24.04-arm
+            smoke: ./dist/feedbackax-linux-arm64
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: ${{ env.BUN_VERSION }}
+
+      - name: Compile standalone binary
+        working-directory: cli
+        run: |
+          mkdir -p dist
+          bun build --compile --target=${{ matrix.target }} \
+            src/index.ts \
+            --outfile "dist/${{ matrix.asset }}"
+          chmod +x "dist/${{ matrix.asset }}"
+
+      - name: Smoke test binary
+        working-directory: cli
+        run: |
+          ${{ matrix.smoke }} --version
+          ${{ matrix.smoke }} selftest-crypto
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: cli/dist/${{ matrix.asset }}
+          retention-days: 1
+
+  publish:
+    needs: [check-tag, build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: artifacts
+        run: |
+          sha256sum feedbackax-* > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: |
+            artifacts/feedbackax-*
+            artifacts/SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            artifacts/feedbackax-* \
+            artifacts/SHA256SUMS \
+            --title "feedbackax ${GITHUB_REF_NAME}" \
+            --generate-notes

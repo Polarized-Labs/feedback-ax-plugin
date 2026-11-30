@@ -1,0 +1,17 @@
+{
+  "name": "feedback-ax",
+  "description": "Official marketplace for the feedback.ax Claude Code plugin",
+  "owner": {
+    "name": "feedback.ax",
+    "url": "https://feedback.ax"
+  },
+  "plugins": [
+    {
+      "name": "feedbackax",
+      "source": "./plugins/feedbackax",
+      "description": "Lets Claude Code report product problems it hits, with evidence recorded as it happens. You approve every report.",
+      "category": "productivity",
+      "tags": ["feedback", "developer-tools", "hooks"]
+    }
+  ]
+}
