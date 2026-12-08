@@ -34,7 +34,7 @@ Configure at install time with `--config key=value` or via `/plugin`:
 
 - `commitments_enabled=false` — stops sending live hash commitments during sessions.
 - `submit_mode=never` — disables daily feedback reminders and report offers.
-- `endpoint=https://...` — override the API URL (default `https://feedback-ax.vercel.app`).
+- `endpoint=https://...` — override the API URL (default `https://api.feedback.ax`).
 
 ## Uninstall
 

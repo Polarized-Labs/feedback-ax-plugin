@@ -46,7 +46,7 @@ Configured at install time (`--config key=value`) or later via `/plugin`:
 
 | Option | Default | Meaning |
 | --- | --- | --- |
-| `endpoint` | `https://feedback-ax.vercel.app` | API server URL. |
+| `endpoint` | `https://api.feedback.ax` | API server URL. |
 | `commitments_enabled` | `true` | Stream signed SHA-256 hashes of session events in the background. Set to `false` to stay offline until you send a report. |
 | `submit_mode` | `ask` | `ask` prompts before every send; `never` disables nudges and report offers completely. |
 
