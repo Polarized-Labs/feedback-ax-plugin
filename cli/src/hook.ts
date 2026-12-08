@@ -8,6 +8,7 @@ import type { Commit } from "../core/types.ts";
 import { isHeld } from "./lock.ts";
 import { activeHomePointer, defaultHome, ensureDir, home, loadConfig, logLine, paths, readJson, writeAtomic } from "./paths.ts";
 import { ingest, recentSessionsWithFailures, sessionFiles, subagentFiles, unreportedFailures, type State } from "./session.ts";
+import { hasQueuedTelemetryEvents, queueTelemetryEvent } from "./telemetry.ts";
 
 const EVENT_NAMES: Record<string, string> = {
   "session-start": "SessionStart",
@@ -176,11 +177,13 @@ export function spawnUploader() {
   const cfg = loadConfig();
   if (cfg.upload === "none") return;
   if (isHeld(paths.uploaderLock())) return;
-  let pending = false;
-  try {
-    pending = readdirSync(paths.queue()).some((n) => n.endsWith(".commit.json"));
-  } catch {
-    return;
+  let pending = hasQueuedTelemetryEvents();
+  if (!pending) {
+    try {
+      pending = readdirSync(paths.queue()).some((n) => n.endsWith(".commit.json"));
+    } catch {
+      return;
+    }
   }
   if (!pending) return;
   const { cmd, args } = selfSpawnCommand(["uploader"]);
@@ -253,6 +256,15 @@ export async function runHook(arg: string): Promise<void> {
 
     if (name === "SessionStart") {
       pointActiveHome();
+      queueTelemetryEvent(
+        "session_start",
+        {
+          upload_mode: loadConfig().upload,
+          submit_mode: loadConfig().submit_mode,
+          ...(typeof payload.version === "string" ? { cc_version: payload.version } : {}),
+        },
+        sid,
+      );
       const envFile = process.env.CLAUDE_ENV_FILE;
       if (envFile) {
         const binDir = paths.binCurrent().replace(/'/g, `'\\''`);
@@ -266,6 +278,7 @@ export async function runHook(arg: string): Promise<void> {
     } else if (name === "Stop" && payload.stop_hook_active !== true) {
       const nudge = await dailyNudge(sid);
       if (nudge) {
+        queueTelemetryEvent("nudge_shown", {}, sid);
         out = JSON.stringify({ hookSpecificOutput: { hookEventName: "Stop", additionalContext: nudge } });
       }
     }

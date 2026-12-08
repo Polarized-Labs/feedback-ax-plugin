@@ -14,6 +14,7 @@ const lazy = {
   hash: () => import("../core/hash.ts"),
   sign: () => import("../core/sign.ts"),
   logs: () => import("./logs.ts"),
+  telemetry: () => import("./telemetry.ts"),
 };
 
 const USAGE = `feedbackax ${PLUGIN_VERSION}
@@ -233,8 +234,10 @@ async function main(argv: string[]): Promise<number> {
         },
       });
       const { loadBundle, buildBundle, writeBundle, previewText, sentText, confirmTty, submitBundle } = await lazy.report();
+      const { queueTelemetryEvent } = await lazy.telemetry();
       if (values.send) {
         const b = loadBundle(values.send);
+        queueTelemetryEvent("approved", { scope: (b.evidence?.scope ?? "none") as string }, b.evidence?.session_id);
         const r = await submitBundle(b);
         console.log(sentText(r.json, values.full));
         return r.status === 200 || r.status === 201 ? 0 : 1;
@@ -253,6 +256,15 @@ async function main(argv: string[]): Promise<number> {
         fields: { product: values.product, type: values.type, summary: values.summary, details: values.details, operation: values.operation, error: values.error, agent: values.agent },
       });
       const path = writeBundle(b);
+      queueTelemetryEvent(
+        "preview_shown",
+        {
+          scope: (b.evidence?.scope ?? "none") as string,
+          items: b.evidence?.items.length ?? 0,
+          bytes: Number((b.preview as any)?.bytes ?? 0),
+        },
+        b.evidence?.session_id,
+      );
       console.log(previewText(b, values.full, path));
       if (values["dry-run"]) {
         console.log("dry run: nothing sent.");
@@ -265,9 +277,11 @@ async function main(argv: string[]): Promise<number> {
       }
       const go = values.yes || (await confirmTty("Send this report to feedback.ax? [y/N] "));
       if (!go) {
+        queueTelemetryEvent("declined", { scope: (b.evidence?.scope ?? "none") as string }, b.evidence?.session_id);
         console.log(`not sent. To send it: re-run with --yes, or feedbackax report --send ${path}`);
         return 0;
       }
+      queueTelemetryEvent("approved", { scope: (b.evidence?.scope ?? "none") as string }, b.evidence?.session_id);
       const r = await submitBundle(b);
       console.log(sentText(r.json, values.full));
       return r.status === 200 || r.status === 201 ? 0 : 1;

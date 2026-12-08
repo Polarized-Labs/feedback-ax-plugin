@@ -4,6 +4,7 @@ import type { Commit } from "../core/types.ts";
 import { ensureDeviceKey } from "./keys.ts";
 import { acquire } from "./lock.ts";
 import { ensureDir, loadConfig, logLine, paths, saveConfig, writeAtomic } from "./paths.ts";
+import { drainTelemetryEvents, hasQueuedTelemetryEvents } from "./telemetry.ts";
 
 const MAX_AGE_MS = 24 * 3600 * 1000;
 const BATCH = 100;
@@ -24,6 +25,10 @@ export async function postJson(url: string, body: unknown, timeoutMs = 5000): Pr
     if (url.endsWith("/v1/commits")) {
       const commits = ((body as { commits?: Commit[] })?.commits ?? []);
       return { status: 200, json: { results: commits.map((c) => ({ seq_to: c.seq_to, status: "stored" })) } };
+    }
+    if (url.endsWith("/v1/events")) {
+      const events = ((body as { events?: unknown[] })?.events ?? []);
+      return { status: 202, json: { ok: true, accepted: events.length } };
     }
     const id = `rpt_sink_${Date.now()}`;
     return {
@@ -144,7 +149,8 @@ export async function drainOnce(onlySession?: string): Promise<boolean> {
       }
     }
   }
-  return true;
+  const eventsOk = await drainTelemetryEvents(postJson, isRetryableStatus);
+  return eventsOk;
 }
 
 export async function runUploader() {
@@ -159,9 +165,9 @@ export async function runUploader() {
       } catch (e) {
         logLine(`uploader: ${(e as Error).message}`);
       }
-      if (ok && queued().length === 0) {
+      if (ok && queued().length === 0 && !hasQueuedTelemetryEvents()) {
         await new Promise((r) => setTimeout(r, 300));
-        if (queued().length === 0) return;
+        if (queued().length === 0 && !hasQueuedTelemetryEvents()) return;
         continue;
       }
       await new Promise((r) => setTimeout(r, delay + Math.random() * delay * 0.3));

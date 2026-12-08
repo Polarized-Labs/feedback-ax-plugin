@@ -21,6 +21,7 @@ export function home(): string {
 
 export const paths = {
   config: () => join(home(), "config.json"),
+  install: () => join(home(), "install.json"),
   nudgeState: () => join(home(), "nudge.json"),
   keysDir: () => join(home(), "keys"),
   deviceKey: () => join(home(), "keys", "device.key"),
@@ -30,6 +31,7 @@ export const paths = {
   sessionsDir: () => join(home(), "sessions"),
   session: (sid: string) => join(home(), "sessions", safeName(sid)),
   queue: () => join(home(), "queue"),
+  eventsQueue: () => join(home(), "queue", "events.jsonl"),
   dead: () => join(home(), "queue", "dead"),
   uploaderLock: () => join(home(), "queue", "uploader.lock"),
   fixtures: (sid: string) => join(home(), "fixtures", safeName(sid)),
