@@ -91,7 +91,7 @@ export function loadConfig(): Config {
   }
 
   return {
-    endpoint: (process.env.FEEDBACKAX_ENDPOINT || process.env.CLAUDE_PLUGIN_OPTION_ENDPOINT || c.endpoint || "https://api.feedback.ax").replace(/\/+$/, ""),
+    endpoint: (process.env.FEEDBACKAX_ENDPOINT || process.env.CLAUDE_PLUGIN_OPTION_ENDPOINT || c.endpoint || "https://feedback-ax.vercel.app").replace(/\/+$/, ""),
     upload,
     submit_mode,
     registered: c.registered,
