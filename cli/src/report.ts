@@ -4,17 +4,20 @@ import { join } from "node:path";
 import { checkHashes, checkToolCalls } from "../core/evidence.ts";
 import { jcs } from "../core/jcs.ts";
 import { indexTranscript, safeParse, type HookEvent } from "../core/pairing.ts";
-import type { Evidence, EvidenceItem } from "../core/types.ts";
+import type { Commit, Evidence, EvidenceItem, EvidenceScope } from "../core/types.ts";
 import { hmacKey } from "./keys.ts";
-import { readChain, readCommits, readFrames } from "./logs.ts";
+import { readChain, readCommits, readFrames, type Frame } from "./logs.ts";
 import { ensureDir, home, loadConfig, writeAtomic } from "./paths.ts";
 import { Redactor, type StructuralContext } from "./redact.ts";
-import { findSessionByToolUseId, ingest, loadState, markReported, sessionFiles } from "./session.ts";
-import { drainOnce, postJson } from "./uploader.ts";
+import { findSessionByToolUseId, ingest, loadState, markReported, sessionFiles, type ChainRecord } from "./session.ts";
+import { drainOnce, fetchKnownSeqs, postJson } from "./uploader.ts";
 import { fileLines } from "./verify.ts";
 
 const ITEM_CAP = 256 * 1024;
-const BUNDLE_CAP = 3 * 1024 * 1024;
+const BUNDLE_CAP = 5 * 1024 * 1024;
+const CALL_LINES_BEFORE = 10;
+const CALL_LINES_AFTER = 5;
+const TOOL_EVENTS = new Set(["PostToolUse", "PostToolUseFailure"]);
 
 export type ReportFields = {
   product: string;
@@ -31,6 +34,7 @@ export type ReportOptions = {
   session?: string;
   toolUseIds: string[];
   lastFailures?: number;
+  scope?: EvidenceScope;
   fields: Partial<ReportFields>;
   noSweep?: boolean;
   noEvidence?: boolean;
@@ -47,6 +51,150 @@ function resolveSessionId(o: ReportOptions): string {
   }
   if (o.session) return o.session;
   throw new Error("no session specified and none matched the provided --tool-use-id");
+}
+
+function headsBefore(seqFrom: number, genesis: string, chain: ChainRecord[]): { event: string; transcript: string } {
+  let event = genesis;
+  let transcript = genesis;
+  for (const rec of chain) {
+    if (rec.seq >= seqFrom) break;
+    if (rec.chain === "event") event = rec.head;
+    else transcript = rec.head;
+  }
+  return { event, transcript };
+}
+
+function selectEvidenceRange(
+  scope: EvidenceScope,
+  anchors: string[],
+  chain: ChainRecord[],
+  hooks: { fr: Frame; h: HookEvent & { prompt_id?: string } }[],
+  commits: Commit[],
+  lastCommitted: number,
+  useSeqByToolId: Map<string, number>,
+  resultSeqByToolId: Map<string, number>,
+): { seqFrom: number; seqTo: number; turnNumber: number | null } {
+  const snapToCommitEnd = (target: number) => {
+    const sorted = [...commits].sort((a, b) => a.seq_to - b.seq_to);
+    const hit = sorted.find((c) => c.seq_to >= target);
+    return hit ? hit.seq_to : lastCommitted;
+  };
+
+  if (scope === "session" || lastCommitted === 0) {
+    return { seqFrom: 1, seqTo: lastCommitted, turnNumber: null };
+  }
+
+  const inRangeHooks = hooks.filter(({ fr }) => fr.seq <= lastCommitted);
+  const anchorHooks = inRangeHooks.filter(
+    ({ h }) => h.tool_use_id && anchors.includes(h.tool_use_id) && TOOL_EVENTS.has(h.hook_event_name ?? ""),
+  );
+
+  let seqFrom = lastCommitted;
+  let seqTo = 1;
+  let turnNumber: number | null = null;
+
+  if (scope === "call") {
+    const anchorSeqs: number[] = [];
+    for (const { fr, h } of anchorHooks) {
+      anchorSeqs.push(fr.seq);
+      const u = h.tool_use_id ? useSeqByToolId.get(h.tool_use_id) : undefined;
+      const r = h.tool_use_id ? resultSeqByToolId.get(h.tool_use_id) : undefined;
+      if (u !== undefined) anchorSeqs.push(u);
+      if (r !== undefined) anchorSeqs.push(r);
+    }
+    if (anchorSeqs.length === 0) {
+      return { seqFrom: 1, seqTo: lastCommitted, turnNumber: null };
+    }
+    const minAnchor = Math.min(...anchorSeqs);
+    const maxAnchor = Math.max(...anchorSeqs);
+    const lineSeqs = chain.filter((r) => r.seq <= lastCommitted && r.kind === "line").map((r) => r.seq);
+
+    const linesBefore = lineSeqs.filter((s) => s < minAnchor);
+    const linesAfter = lineSeqs.filter((s) => s > maxAnchor);
+    seqFrom = linesBefore.length > 0 ? linesBefore[Math.max(0, linesBefore.length - CALL_LINES_BEFORE)] : minAnchor;
+    seqTo = linesAfter.length > 0 ? linesAfter[Math.min(linesAfter.length - 1, CALL_LINES_AFTER - 1)] : maxAnchor;
+    seqFrom = Math.min(seqFrom, minAnchor);
+    seqTo = snapToCommitEnd(Math.max(seqTo, maxAnchor));
+  } else {
+    // `turn` scope: from the UserPromptSubmit (or first hook carrying the anchor's prompt_id)
+    // preceding each anchor to the Stop following it, inclusive. Union across anchors.
+    const promptStarts = inRangeHooks
+      .filter(({ h }) => h.hook_event_name === "UserPromptSubmit")
+      .map(({ fr }) => fr.seq)
+      .sort((a, b) => a - b);
+    const stopSeqs = inRangeHooks
+      .filter(({ h }) => h.hook_event_name === "Stop")
+      .map(({ fr }) => fr.seq)
+      .sort((a, b) => a - b);
+    const firstSeqByPromptId = new Map<string, number>();
+    for (const { fr, h } of inRangeHooks) {
+      if (typeof h.prompt_id === "string" && h.prompt_id.length > 0) {
+        const cur = firstSeqByPromptId.get(h.prompt_id);
+        if (cur === undefined || fr.seq < cur) firstSeqByPromptId.set(h.prompt_id, fr.seq);
+      }
+    }
+
+    if (anchorHooks.length === 0) {
+      return { seqFrom: 1, seqTo: lastCommitted, turnNumber: 1 };
+    }
+
+    for (const { fr, h } of anchorHooks) {
+      const aSeq = fr.seq;
+      let start: number | undefined;
+      if (typeof h.prompt_id === "string" && h.prompt_id.length > 0) {
+        start = firstSeqByPromptId.get(h.prompt_id);
+      }
+      if (start === undefined) {
+        const prevPrompt = [...promptStarts].reverse().find((s) => s <= aSeq);
+        if (prevPrompt !== undefined) start = prevPrompt;
+      }
+      if (start === undefined) {
+        const prevStop = [...stopSeqs].reverse().find((s) => s < aSeq);
+        start = prevStop !== undefined ? prevStop + 1 : 1;
+      }
+      const useSeq = h.tool_use_id ? useSeqByToolId.get(h.tool_use_id) : undefined;
+      if (useSeq !== undefined && useSeq < start) start = useSeq;
+
+      const nextStop = stopSeqs.find((s) => s > aSeq);
+      let end = nextStop ?? lastCommitted;
+      const resSeq = h.tool_use_id ? resultSeqByToolId.get(h.tool_use_id) : undefined;
+      end = Math.max(end, aSeq, resSeq ?? aSeq);
+
+      seqFrom = Math.min(seqFrom, start);
+      seqTo = Math.max(seqTo, end);
+    }
+
+    seqTo = snapToCommitEnd(seqTo);
+    const promptsUpTo = promptStarts.filter((s) => s <= seqFrom).length;
+    const stopsBefore = stopSeqs.filter((s) => s < seqFrom).length;
+    turnNumber = Math.max(1, promptsUpTo || stopsBefore + 1);
+  }
+
+  // Ensure every hook call inside [seqFrom, seqTo] also includes its transcript tool_use line.
+  for (const { fr, h } of inRangeHooks) {
+    if (fr.seq >= seqFrom && fr.seq <= seqTo && h.tool_use_id && TOOL_EVENTS.has(h.hook_event_name ?? "")) {
+      const u = useSeqByToolId.get(h.tool_use_id);
+      if (u !== undefined && u < seqFrom) seqFrom = u;
+    }
+  }
+
+  seqFrom = Math.max(1, Math.min(seqFrom, lastCommitted));
+  seqTo = Math.max(seqFrom, Math.min(seqTo, lastCommitted));
+  return { seqFrom, seqTo, turnNumber };
+}
+
+/**
+ * Replaces items the server already holds in `session_evidence` with hash-only `already_on_server` markers.
+ */
+export function stripKnownSeqs(evidence: Evidence, knownSeqs: Iterable<number>): Evidence {
+  const known = new Set(knownSeqs);
+  if (known.size === 0) return evidence;
+  return {
+    ...evidence,
+    items: evidence.items.map((it) =>
+      known.has(it.seq) ? { seq: it.seq, kind: it.kind, item_hash: it.item_hash, already_on_server: true } : it,
+    ),
+  };
 }
 
 export function buildBundle(o: ReportOptions): Bundle {
@@ -81,7 +229,7 @@ export function buildBundle(o: ReportOptions): Bundle {
   const commits = readCommits(f.commits);
   const { frames } = readFrames(f.events);
   const frameBySeq = new Map(frames.map((fr) => [fr.seq, fr]));
-  const hooks = frames.map((fr) => ({ fr, h: (safeParse(fr.raw.toString("utf8")) ?? {}) as HookEvent }));
+  const hooks = frames.map((fr) => ({ fr, h: (safeParse(fr.raw.toString("utf8")) ?? {}) as HookEvent & { prompt_id?: string } }));
 
   let anchors = [...o.toolUseIds];
   if (anchors.length === 0) {
@@ -92,8 +240,19 @@ export function buildBundle(o: ReportOptions): Bundle {
   if (anchors.length === 0) throw new Error("no anchors: pass --tool-use-id, or there are no recorded failures in this session");
 
   const lineText = new Map<string, string>();
-  for (const [sourceId, src] of Object.entries(st.sources)) for (const l of fileLines(src.path)) lineText.set(`${sourceId}:${l.offset}`, l.text);
-  const tool = indexTranscript(chain.filter((r) => r.kind === "line").map((r) => ({ text: lineText.get(`${r.source_id}:${r.offset}`) ?? "", ref: {} })));
+  for (const [sourceId, src] of Object.entries(st.sources)) {
+    for (const l of fileLines(src.path)) lineText.set(`${sourceId}:${l.offset}`, l.text);
+  }
+  const tool = indexTranscript(
+    chain
+      .filter((r) => r.kind === "line")
+      .map((r) => ({ text: lineText.get(`${r.source_id}:${r.offset}`) ?? "", ref: { seq: r.seq } })),
+  );
+  const useSeqByToolId = new Map<string, number>();
+  for (const [id, u] of tool.uses.entries()) if (u.ref.seq !== undefined) useSeqByToolId.set(id, u.ref.seq);
+  const resultSeqByToolId = new Map<string, number>();
+  for (const [id, res] of tool.results.entries()) if (res.ref.seq !== undefined) resultSeqByToolId.set(id, res.ref.seq);
+
   const ctx: StructuralContext = {
     toolNameOf: (id) => tool.uses.get(id)?.name,
     commandOf: (id) => {
@@ -108,12 +267,25 @@ export function buildBundle(o: ReportOptions): Bundle {
   for (const t of lineText.values()) red.prime(t, ctx);
 
   const lastCommitted = commits.reduce((m, c) => Math.max(m, c.seq_to), 0);
+  const scope: EvidenceScope = o.scope ?? "turn";
+  const { seqFrom, seqTo, turnNumber } = selectEvidenceRange(
+    scope,
+    anchors,
+    chain,
+    hooks,
+    commits,
+    lastCommitted,
+    useSeqByToolId,
+    resultSeqByToolId,
+  );
+  const headBefore = headsBefore(seqFrom, st.genesis, chain);
+
   const items: EvidenceItem[] = [];
   const counts: Record<string, number> = {};
   const bump = (k: string) => (counts[k] = (counts[k] ?? 0) + 1);
 
   for (const rec of chain) {
-    if (rec.seq > lastCommitted) continue;
+    if (rec.seq < seqFrom || rec.seq > seqTo) continue;
     const it: EvidenceItem = { seq: rec.seq, kind: rec.kind, item_hash: rec.item_hash };
     items.push(it);
     let raw: string | undefined;
@@ -136,7 +308,10 @@ export function buildBundle(o: ReportOptions): Bundle {
       bump(`hash_only:${it.omitted.reason}`);
       continue;
     }
-    const r = rec.kind === "anomaly" ? { text: raw, manifest: [], changed: false } : red.item(raw, rec.kind === "event" ? "hook_frame" : "transcript_line", ctx);
+    const r =
+      rec.kind === "anomaly"
+        ? { text: raw, manifest: [], changed: false }
+        : red.item(raw, rec.kind === "event" ? "hook_frame" : "transcript_line", ctx);
     for (const m of r.manifest) bump(m.rule_id);
     const roundTrips = Buffer.from(raw, "utf8").equals(original!);
     if ("dropped" in r && r.dropped) {
@@ -159,7 +334,9 @@ export function buildBundle(o: ReportOptions): Bundle {
   }
 
   let total = items.reduce((n, i) => n + Buffer.byteLength(i.raw ?? i.redacted_text ?? ""), 0);
-  for (const it of [...items].sort((a, b) => Buffer.byteLength(b.raw ?? b.redacted_text ?? "") - Buffer.byteLength(a.raw ?? a.redacted_text ?? ""))) {
+  for (const it of [...items].sort(
+    (a, b) => Buffer.byteLength(b.raw ?? b.redacted_text ?? "") - Buffer.byteLength(a.raw ?? a.redacted_text ?? ""),
+  )) {
     if (total <= BUNDLE_CAP) break;
     const sz = Buffer.byteLength(it.raw ?? it.redacted_text ?? "");
     delete it.raw;
@@ -170,7 +347,16 @@ export function buildBundle(o: ReportOptions): Bundle {
     total -= sz;
   }
 
-  const evidence: Evidence = { v: 2, session_id: st.session_id, anchors, items };
+  const evidence: Evidence = {
+    v: 3,
+    session_id: st.session_id,
+    anchors,
+    scope,
+    seq_from: seqFrom,
+    seq_to: seqTo,
+    head_before: headBefore,
+    items,
+  };
 
   const first = hooks.find(({ h }) => h.tool_use_id === anchors[0] && h.hook_event_name?.startsWith("PostToolUse"))?.h;
   const scrub = (s: string | undefined) => (s === undefined ? undefined : red.scrub(s, "report", []));
@@ -190,6 +376,10 @@ export function buildBundle(o: ReportOptions): Bundle {
   const toolCalls = checkToolCalls(evidence, commits);
   const preview = {
     session: st.session_id,
+    scope,
+    seq_from: seqFrom,
+    seq_to: seqTo,
+    turn_number: turnNumber,
     cited: toolCalls.cited.map((c) => `${c.tool_use_id} ${c.tool_name ?? ""}${c.failed ? " (failed)" : ""}`),
     items: {
       total: items.length,
@@ -221,16 +411,22 @@ export function previewText(b: Bundle, full = false, draftPath?: string): string
     `  error:     ${(r.error ?? "").split("\n").slice(0, 3).join(" | ").slice(0, 300)}`,
   ];
   if (b.evidence) {
-    out.push(
-      `  session:   ${p.session}`,
-      `  cited:     ${p.cited.join("; ")}`,
-      `  evidence:  ${p.items.total} items (${p.items.original_text} original, ${p.items.redacted} redacted, ${p.items.hash_only} hash-only; ${(p.bytes / 1024).toFixed(1)} KB)`,
-    );
+    const kb = (p.bytes / 1024).toFixed(1);
+    const rangeLabel = `seq ${p.seq_from}–${p.seq_to}, ${p.items.total} items, ${kb} KB`;
+    const evLine =
+      p.scope === "turn"
+        ? `turn ${p.turn_number ?? 1} of this session (${rangeLabel}); earlier turns stay on this machine`
+        : p.scope === "call"
+          ? `call scope (${rangeLabel})`
+          : `full session (${rangeLabel})`;
+    out.push(`  session:   ${p.session}`, `  cited:     ${p.cited.join("; ")}`, `  evidence:  ${evLine}`);
   } else {
     out.push("  evidence:  none (--no-evidence; report will be marked unverified)");
   }
   if (draftPath) out.push(`  draft:     ${draftPath}`);
-  if (!p.local_checks.ok) out.push(`  warning:   this record would not verify:${p.local_checks.problems.map((x: string) => `\n    - ${x}`).join("")}`);
+  if (!p.local_checks.ok) {
+    out.push(`  warning:   this record would not verify:${p.local_checks.problems.map((x: string) => `\n    - ${x}`).join("")}`);
+  }
   if (!full || !b.evidence) return out.join("\n");
   out.push(
     `  redactions: ${Object.entries(p.redactions).map(([k, v]) => `${k}=${v}`).join(" ") || "none"}`,
@@ -249,7 +445,11 @@ export function previewText(b: Bundle, full = false, draftPath?: string): string
 export function sentText(json: any, full = false): string {
   if (full || !json?.report_id) return JSON.stringify(json, null, 2);
   const v = json.verification ?? {};
-  return [`sent: ${json.report_id}`, `status: ${json.status_url}`, `verification: ${v.tier ?? "unverified"}${v.reasons?.length ? ` (${v.reasons.join("; ")})` : ""}`].join("\n");
+  return [
+    `sent: ${json.report_id}`,
+    `status: ${json.status_url}`,
+    `verification: ${v.tier ?? "unverified"}${v.reasons?.length ? ` (${v.reasons.join("; ")})` : ""}`,
+  ].join("\n");
 }
 
 export function writeBundle(b: Bundle): string {
@@ -271,6 +471,8 @@ export async function confirmTty(question: string): Promise<boolean> {
 }
 
 export async function submitBundle(b: Bundle) {
+  const cfg = loadConfig();
+  let evidenceToSend = b.evidence;
   if (b.evidence) {
     for (let i = 0; i < 3; i++) {
       try {
@@ -280,9 +482,12 @@ export async function submitBundle(b: Bundle) {
       }
       await new Promise((r) => setTimeout(r, 500 * (i + 1)));
     }
+    const knownSeqs = await fetchKnownSeqs(cfg.endpoint, b.evidence.session_id);
+    if (knownSeqs.length > 0) {
+      evidenceToSend = stripKnownSeqs(b.evidence, knownSeqs);
+    }
   }
-  const cfg = loadConfig();
-  const body = b.evidence ? { ...b.report, evidence: b.evidence } : { ...b.report };
+  const body = evidenceToSend ? { ...b.report, evidence: evidenceToSend } : { ...b.report };
   const res = await postJson(`${cfg.endpoint}/v1/feedback`, body, 15000);
   if ((res.status === 200 || res.status === 201) && b.evidence && b.evidence.anchors.length > 0) {
     try {

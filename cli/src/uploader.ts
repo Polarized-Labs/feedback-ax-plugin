@@ -52,6 +52,21 @@ export async function postJson(url: string, body: unknown, timeoutMs = 5000): Pr
   return { status: res.status, json };
 }
 
+export async function fetchKnownSeqs(endpoint: string, sessionId: string, timeoutMs = 3000): Promise<number[]> {
+  if (process.env.FEEDBACKAX_SINK === "file") return [];
+  try {
+    const res = await fetch(`${endpoint.replace(/\/+$/, "")}/v1/sessions/${encodeURIComponent(sessionId)}/evidence/seqs`, {
+      method: "GET",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!res.ok) return [];
+    const data = (await res.json()) as { seqs?: unknown };
+    return Array.isArray(data.seqs) ? data.seqs.filter((n): n is number => typeof n === "number" && Number.isInteger(n)) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function ensureRegistered(force = false): Promise<string> {
   const cfg = loadConfig();
   const dev = ensureDeviceKey();

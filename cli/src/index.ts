@@ -21,8 +21,8 @@ const USAGE = `feedbackax ${PLUGIN_VERSION}
   hook <Event>                                    run by Claude Code on each hook event
   failures [--hours N] [--session ID] [--all] [--json]  list recent tool failures across sessions
   report   --product P --type T --summary S [--tool-use-id ID]... [--last-failures N]
-           [--operation O] [--error E] [--details D] [--agent A] [--session ID]
-           [--no-evidence] [--dry-run | --yes] [--full]
+           [--scope call|turn|session] [--operation O] [--error E] [--details D]
+           [--agent A] [--session ID] [--no-evidence] [--dry-run | --yes] [--full]
   report   --send <bundle.json>                   send a previously saved draft bundle
   verify   [--session ID] [--bundle FILE] [--json] [--no-sweep]
   status   [--json]
@@ -39,7 +39,7 @@ async function sessionArg(v: string | undefined, toolUseIds: string[] = []): Pro
   return sid;
 }
 
-const VALUE_OPTS = new Set(["--session", "--tool-use-id", "--last-failures", "--hours", "--product", "--type", "--summary", "--details", "--operation", "--error", "--agent", "--send", "--bundle", "--endpoint", "--upload"]);
+const VALUE_OPTS = new Set(["--session", "--tool-use-id", "--last-failures", "--scope", "--hours", "--product", "--type", "--summary", "--details", "--operation", "--error", "--agent", "--send", "--bundle", "--endpoint", "--upload"]);
 function glueValues(args: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -216,6 +216,7 @@ async function main(argv: string[]): Promise<number> {
           session: { type: "string" },
           "tool-use-id": { type: "string", multiple: true },
           "last-failures": { type: "string" },
+          scope: { type: "string" },
           product: { type: "string" },
           type: { type: "string" },
           summary: { type: "string" },
@@ -238,12 +239,16 @@ async function main(argv: string[]): Promise<number> {
         console.log(sentText(r.json, values.full));
         return r.status === 200 || r.status === 201 ? 0 : 1;
       }
+      if (values.scope && !["call", "turn", "session"].includes(values.scope)) {
+        throw new Error("--scope must be call, turn, or session");
+      }
       const toolUseIds = values["tool-use-id"] ?? [];
       const session = values["no-evidence"] ? values.session : await sessionArg(values.session, toolUseIds);
       const b = buildBundle({
         session,
         toolUseIds,
         lastFailures: values["last-failures"] ? Number(values["last-failures"]) : undefined,
+        scope: (values.scope as "call" | "turn" | "session" | undefined) ?? "turn",
         noEvidence: values["no-evidence"],
         fields: { product: values.product, type: values.type, summary: values.summary, details: values.details, operation: values.operation, error: values.error, agent: values.agent },
       });
