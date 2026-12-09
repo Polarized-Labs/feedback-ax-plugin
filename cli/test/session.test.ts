@@ -51,10 +51,10 @@ function setup() {
 
 test("selftest-crypto and --version pass", () => {
   const { home } = setup();
-  assert.equal(cli(home, ["--version"]).stdout.trim(), "0.1.1");
+  assert.equal(cli(home, ["--version"]).stdout.trim(), "0.1.2");
   const r = cli(home, ["selftest-crypto"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^ok \(0\.1\.1/);
+  assert.match(r.stdout, /^ok \(0\.1\.2/);
 });
 
 test("hook: silent failure recording and once-per-day Stop nudge", () => {

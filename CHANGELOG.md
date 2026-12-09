@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.2
+
+- Stopped printing private `/v1/reports/...` API URLs in CLI report output and updated the `report` skill to share only `report_id` and verification status with end users.
+- Fixed evidence verification for Claude Code 2.1.340+ async `REPL` + `Poll` sessions: skip `api-request-blob` cache entries, handle `asyncDispatched` `REPL` responses, and partition nested `repl_*` child completion order from top-level calls.
+- Installed the `feedbackax` binary synchronously on `SessionStart` (and allowed `install-binary.sh` to auto-detect version) so tool failures right after install/reload are never dropped.
+
 ## 0.1.1
 
 - Added `feedbackax failures [--hours N] [--session ID] [--all] [--json]` to inspect redacted recent failures across sessions.

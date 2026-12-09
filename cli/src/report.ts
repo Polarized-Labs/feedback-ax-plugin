@@ -447,7 +447,6 @@ export function sentText(json: any, full = false): string {
   const v = json.verification ?? {};
   return [
     `sent: ${json.report_id}`,
-    `status: ${json.status_url}`,
     `verification: ${v.tier ?? "unverified"}${v.reasons?.length ? ` (${v.reasons.join("; ")})` : ""}`,
   ].join("\n");
 }

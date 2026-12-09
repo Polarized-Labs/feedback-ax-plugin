@@ -55,6 +55,9 @@ export function indexTranscript(lines: { text: string; ref: LineRef }[]) {
   for (const { text, ref } of lines) {
     const obj = safeParse(text);
     if (!obj || typeof obj !== "object") continue;
+    // Claude Code 2.1.340+ writes raw API request cache blobs containing synthetic poll_* entries;
+    // only index actual conversation turns.
+    if (obj.type === "api-request-blob") continue;
     if (typeof obj.timestamp === "string" && (!latestTs || obj.timestamp > latestTs)) latestTs = obj.timestamp;
     const r: LineRef = { ...ref, timestamp: obj.timestamp, uuid: obj.uuid };
     if (typeof obj.uuid === "string") {
@@ -130,7 +133,19 @@ export function pairOne(id: string, hook: HookEvent | undefined, use: ToolUse | 
     const tur = result.toolUseResult;
     if (tur === undefined) checks.response = "transcript has no toolUseResult";
     else if (typeof tur === "string") checks.response = normWs(tur) && normWs(contentText(hook.tool_response)).includes(normWs(tur)) ? "drift" : "string_result";
-    else {
+    else if (
+      name === "REPL" &&
+      tur &&
+      typeof tur === "object" &&
+      !Array.isArray(tur) &&
+      (tur as Record<string, unknown>).asyncDispatched === true &&
+      hook.tool_response &&
+      typeof hook.tool_response === "object" &&
+      !Array.isArray(hook.tool_response) &&
+      canonicalEqual((hook.tool_response as Record<string, unknown>).code, (tur as Record<string, unknown>).code)
+    ) {
+      checks.response = "drift";
+    } else {
       const rc = compareObjects(hook.tool_response, tur);
       checks.response = rc === "differs" ? "mismatch" : rc;
     }

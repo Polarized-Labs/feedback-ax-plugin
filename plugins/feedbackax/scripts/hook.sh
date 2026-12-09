@@ -35,5 +35,14 @@ if [ -n "$VERSION" ] && [ -x "$BIN" ]; then
 fi
 
 mkdir -p "$DATA" 2>/dev/null || exit 0
+# On SessionStart, install synchronously so the binary is ready before the first tool call.
+if [ "$EVENT" = "SessionStart" ] && [ -n "$VERSION" ]; then
+  sh "$ROOT/scripts/install-binary.sh" "$VERSION" </dev/null >>"$DATA/install.log" 2>&1 || true
+  if [ -x "$BIN" ]; then
+    exec "$BIN" hook "$EVENT"
+  fi
+  exit 0
+fi
+
 nohup sh "$ROOT/scripts/install-binary.sh" "$VERSION" </dev/null >>"$DATA/install.log" 2>&1 &
 exit 0

@@ -4,8 +4,10 @@ import { createHash } from "node:crypto";
 import { anomalyItemHash, eventItemHash, genesisHash, hex, lineItemHash, nextHead, sourceIdOf } from "../core/hash.ts";
 import { canonicalEqual, jcs } from "../core/jcs.ts";
 import { commitIsSelfConsistent, fold, replay } from "../core/chain.ts";
+import { checkToolCalls } from "../core/evidence.ts";
+import { indexTranscript, pairOne } from "../core/pairing.ts";
 import { ed25519Signer, generateEd25519, keyIdOf, signCommit, verifyCommitSignature } from "../core/sign.ts";
-import type { Commit } from "../core/types.ts";
+import type { Commit, Evidence } from "../core/types.ts";
 
 test("hash recipe golden values", () => {
   const g = genesisHash("sess-1", Buffer.alloc(32, 7));
@@ -72,4 +74,128 @@ test("commits: signature, self-consistency, replay", () => {
   assert.match(commitIsSelfConsistent(tampered) ?? "", /does not fold/);
   const other = ed25519Signer(generateEd25519().privatePem);
   assert.equal(verifyCommitSignature(commits[0], other.publicKey), false);
+});
+
+test("Claude Code 2.1.340 async REPL, api-request-blob, and nested repl_* ordering verify cleanly", () => {
+  const sid = hex(sourceIdOf("/tmp/cc21340.jsonl"));
+  const replLine = JSON.stringify({
+    type: "assistant",
+    uuid: "u-repl",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "toolu_repl1", name: "REPL", input: { code: "await $`weatherly forecast`.nothrow()" } }],
+    },
+  });
+  const replDispatch = JSON.stringify({
+    type: "user",
+    uuid: "u-repl-res",
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "toolu_repl1", content: "(dispatched #1)", is_error: false }],
+    },
+    toolUseResult: { code: "await $`weatherly forecast`.nothrow()", result: "(dispatched #1)", stdout: "", stderr: "", evalId: 1, asyncDispatched: true },
+  });
+  const childUse = JSON.stringify({
+    type: "assistant",
+    uuid: "u-child",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "repl_child1", name: "Bash", input: { command: "weatherly forecast" } }],
+    },
+  });
+  const childRes = JSON.stringify({
+    type: "user",
+    uuid: "u-child-res",
+    message: {
+      role: "user",
+      content: [{ type: "tool_result", tool_use_id: "repl_child1", content: "Exit code 1\n400 invalid_param", is_error: true }],
+    },
+  });
+  const apiBlob = JSON.stringify({
+    type: "api-request-blob",
+    message: {
+      role: "assistant",
+      content: [{ type: "tool_use", id: "poll_phantom1", name: "Poll", input: {} }],
+    },
+  });
+
+  // Synthetic api-request-blob Poll entry is ignored.
+  const idx = indexTranscript([
+    { text: replLine, ref: { seq: 1, source_id: sid, offset: 0 } },
+    { text: replDispatch, ref: { seq: 2, source_id: sid, offset: 100 } },
+    { text: childUse, ref: { seq: 3, source_id: sid, offset: 200 } },
+    { text: childRes, ref: { seq: 4, source_id: sid, offset: 300 } },
+    { text: apiBlob, ref: { seq: 5, source_id: sid, offset: 400 } },
+  ]);
+  assert.equal(idx.uses.has("poll_phantom1"), false);
+
+  // Async REPL response matches settled PostToolUse hook via code equality.
+  const childHook = JSON.stringify({
+    hook_event_name: "PostToolUseFailure",
+    tool_name: "Bash",
+    tool_use_id: "repl_child1",
+    tool_input: { command: "weatherly forecast" },
+    error: "Exit code 1\n400 invalid_param",
+  });
+  const replHook = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "REPL",
+    tool_use_id: "toolu_repl1",
+    tool_input: { code: "await $`weatherly forecast`.nothrow()" },
+    tool_response: { code: "await $`weatherly forecast`.nothrow()", result: "400 invalid_param", stdout: "", stderr: "", toolsUsed: ["Bash"] },
+  });
+  const pRepl = pairOne("toolu_repl1", JSON.parse(replHook), idx.uses.get("toolu_repl1"), idx.results.get("toolu_repl1"));
+  assert.equal(pRepl.verdict, "verified_drift");
+
+  // Full checkToolCalls passes when child repl_* hook completes (seq 6) before parent REPL hook (seq 7).
+  const genesis = hex(genesisHash("s", Buffer.alloc(32)));
+  const items = [
+    { seq: 1, chain: "transcript" as const, kind: "line" as const, item_hash: "a", source_id: sid, offset: 0 },
+    { seq: 2, chain: "transcript" as const, kind: "line" as const, item_hash: "b", source_id: sid, offset: 100 },
+    { seq: 3, chain: "transcript" as const, kind: "line" as const, item_hash: "c", source_id: sid, offset: 200 },
+    { seq: 4, chain: "transcript" as const, kind: "line" as const, item_hash: "d", source_id: sid, offset: 300 },
+    { seq: 5, chain: "transcript" as const, kind: "line" as const, item_hash: "e", source_id: sid, offset: 400 },
+    { seq: 6, chain: "event" as const, kind: "event" as const, item_hash: "f", event: "PostToolUseFailure", tool_name: "Bash", tool_use_id: "repl_child1" },
+    { seq: 7, chain: "event" as const, kind: "event" as const, item_hash: "g", event: "PostToolUse", tool_name: "REPL", tool_use_id: "toolu_repl1" },
+  ];
+  const commit = {
+    v: 1 as const,
+    kind: "commit" as const,
+    session_id: "s",
+    genesis,
+    commit_seq: 1,
+    seq_from: 1,
+    seq_to: 7,
+    prev_event_head: genesis,
+    prev_transcript_head: genesis,
+    event_head: genesis,
+    transcript_head: genesis,
+    transcript_lines: 5,
+    items,
+    meta: { agent: "claude-code" as const, plugin_version: "0.1.2", hook_event: "PostToolUse", event_time: new Date().toISOString() },
+    alg: "ed25519" as const,
+    key_id: "k",
+    sig: "sig",
+  };
+  const ev: Evidence = {
+    v: 3,
+    session_id: "s",
+    anchors: ["repl_child1"],
+    scope: "turn",
+    seq_from: 1,
+    seq_to: 7,
+    head_before: { event: genesis, transcript: genesis },
+    items: [
+      { seq: 1, kind: "line", item_hash: "a", raw: replLine },
+      { seq: 2, kind: "line", item_hash: "b", raw: replDispatch },
+      { seq: 3, kind: "line", item_hash: "c", raw: childUse },
+      { seq: 4, kind: "line", item_hash: "d", raw: childRes },
+      { seq: 5, kind: "line", item_hash: "e", raw: apiBlob },
+      { seq: 6, kind: "event", item_hash: "f", raw: childHook },
+      { seq: 7, kind: "event", item_hash: "g", raw: replHook },
+    ],
+  };
+  const res = checkToolCalls(ev, [commit]);
+  assert.equal(res.ok, true, JSON.stringify(res.problems));
+  assert.equal(res.calls.matched, 2);
 });

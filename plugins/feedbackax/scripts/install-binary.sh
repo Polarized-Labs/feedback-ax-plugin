@@ -1,10 +1,9 @@
 #!/bin/sh
 set -u
-VERSION="${1:-}"
-[ -n "$VERSION" ] || exit 0
-
 ROOT="${CLAUDE_PLUGIN_ROOT:-$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)}"
 DATA="${CLAUDE_PLUGIN_DATA:-$HOME/.claude/plugins/data/feedbackax-feedback-ax}"
+VERSION="${1:-$(sed -n 's/.*"version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$ROOT/.claude-plugin/plugin.json" | head -n 1)}"
+[ -n "$VERSION" ] || exit 0
 
 # shellcheck source=./platform.sh
 . "$ROOT/scripts/platform.sh" || {

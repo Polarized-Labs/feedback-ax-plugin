@@ -388,11 +388,15 @@ export function checkToolCalls(ev: Evidence, allLive: LiveCommit[]): ToolCallsRe
   }
 
   // 2. Same order within each transcript file.
-  const lastBySource = new Map<string, { offset: number; id: string }>();
+  // Partition top-level calls from nested REPL-spawned calls (`repl_*`): in Claude Code 2.1.340+,
+  // child `repl_*` calls complete (and fire PostToolUse) before their enclosing `REPL`/`Poll`
+  // parent finishes, even though the parent appeared earlier in the transcript.
+  const lastByLane = new Map<string, { offset: number; id: string }>();
   for (const h of hookCalls) {
     const ref = index.uses.get(h.tool_use_id!)?.ref;
     if (!ref?.source_id || typeof ref.offset !== "number") continue;
-    const prev = lastBySource.get(ref.source_id);
+    const lane = `${ref.source_id}:${h.tool_use_id!.startsWith("repl_") ? "repl" : "top"}`;
+    const prev = lastByLane.get(lane);
     if (prev && ref.offset < prev.offset) {
       problems.push(`calls ${prev.id} and ${h.tool_use_id} are in a different order in the transcript than in the hook record`);
       const row = rowOf.get(h.tool_use_id!)!;
@@ -401,7 +405,7 @@ export function checkToolCalls(ev: Evidence, allLive: LiveCommit[]): ToolCallsRe
         row.detail = `appears before ${prev.id} in the transcript`;
       }
     }
-    lastBySource.set(ref.source_id, { offset: ref.offset, id: h.tool_use_id! });
+    lastByLane.set(lane, { offset: ref.offset, id: h.tool_use_id! });
   }
 
   // 3. Every call in the transcript inside the range that ran was also seen by a hook

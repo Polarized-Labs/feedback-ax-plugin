@@ -73,7 +73,7 @@ Show the user the preview output: destination, fields, evidence counts, redactio
 - If the product is not yet in the catalog and has a website or repository URL, create it now (`POST https://feedback-ax.vercel.app/v1/products` with `{"name", "url", "identifiers"}`) and use the returned `product_id` when sending (re-run the `report` command with `--product "<product_id>" --yes`, or `--no-evidence --yes`).
 - Otherwise (**Send with verified session evidence**): run `sh "${CLAUDE_PLUGIN_ROOT}/scripts/fx.sh" report --send "<draft-bundle-path>"` (or re-run with `--yes`). A `PreToolUse` hook turns this into a permission prompt before anything is transmitted.
 - **Send without session evidence**: re-run the `report` command with `--no-evidence --yes`.
-- After sending, report the `report_id`, `status_url`, and verification label from the output in one line.
+- After sending, report only the `report_id` and verification status from the output in one line. Do not share internal API URLs (such as `/v1/reports/...`) with the user.
 
 ## Fallback if the CLI binary is unavailable
 
