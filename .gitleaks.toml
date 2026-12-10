@@ -7,6 +7,7 @@ useDefault = true
 description = "Synthetic secret patterns used in redaction unit tests"
 paths = [
   '''cli/test/redact\.test\.ts$''',
+  '''cli/test/hardening\.test\.ts$''',
 ]
 regexes = [
   '''AKIAABCDEFGHIJKLMNOP''',

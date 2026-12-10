@@ -2,7 +2,7 @@
 
 ## 0.1.3
 
-- Scrubbed explicit `--summary`, `--details`, `--operation`, and `--error` report flags through `Redactor` in both standard and `--no-evidence` modes, and added redaction rules for feedback.ax API keys (`fbx_live_*`), webhook secrets (`whsec_*`), Resend, npm, PyPI, GitLab, HuggingFace, xAI, and Supabase tokens.
+- Scrubbed explicit `--summary`, `--details`, `--operation`, and `--error` report flags through `Redactor` in both standard and `--no-evidence` modes, and added redaction rules for feedback.ax API keys (`fbx_live_*` / `fbx_test_*`) and webhook signing secrets (`whsec_*`).
 - Hardened the `PreToolUse` consent gate to also intercept quoted `--yes`/`--send` flags and direct `curl`/`wget` calls to `/v1/feedback`.
 - Hardened `CLAUDE_ENV_FILE` exports against newline/shell injection and validated `--endpoint` URLs against non-HTTP(S) schemes and embedded credentials.
 - Hardened `install-binary.sh` with version validation, HTTPS-only TLS 1.2 enforcement, concurrent lock waiting, `openssl` SHA-256 fallback, synchronous first-run install in `fx.sh`, and a 30s `SessionStart` hook timeout.

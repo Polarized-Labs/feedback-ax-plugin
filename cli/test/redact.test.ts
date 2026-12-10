@@ -10,6 +10,8 @@ const SECRETS: [string, string][] = [
   ["github pat", "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"],
   ["slack", "xoxb-1234567890-abcdefghij"],
   ["stripe", "sk_live_" + "4eC39HqLyjWDarjtT1zdp7dc"],
+  ["feedbackax", "fbx_live_" + "AbCdEfGhIjKlMnOpQrStUvWxYz012345"],
+  ["webhook secret", "whsec_" + "YWJjZGVmZ2hpamtsbW5vcHFyc3R1dnd4eXowMTIzNDU="],
   ["anthropic", "sk-ant-api03-" + "abcdefghijklmnopqrstuvwxyz012345"],
   ["openai", "sk-proj-" + "abcdefghijklmnopqrstuvwxyz0123"],
   ["google", "AIza" + "SyD-abcdefghijklmnopqrstuvwxyz01234"],
