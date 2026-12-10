@@ -1,8 +1,26 @@
-import { appendFileSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, statSync, writeSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import {
+  appendFileSync,
+  closeSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  unlinkSync,
+  writeSync,
+} from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const PLUGIN_VERSION = "0.1.2";
+export const PLUGIN_VERSION = "0.1.3";
+
+const MAX_HOOK_LOG_BYTES = 2 * 1024 * 1024;
+const SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
+const DEAD_QUEUE_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
 
 export const defaultHome = () => join(homedir(), ".feedbackax");
 export const activeHomePointer = () => join(defaultHome(), "active-home");
@@ -41,20 +59,56 @@ export const paths = {
 
 export const safeName = (s: string) => s.replace(/[^A-Za-z0-9._-]/g, "_").slice(0, 128) || "unknown";
 
+export function validateEndpointUrl(raw: string): { ok: true; url: string; insecure: boolean } | { ok: false; reason: string } {
+  let u: URL;
+  try {
+    u = new URL(raw.trim());
+  } catch {
+    return { ok: false, reason: "must be a valid URL" };
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") {
+    return { ok: false, reason: "must use https:// or http://" };
+  }
+  if (u.username || u.password) {
+    return { ok: false, reason: "must not contain embedded credentials" };
+  }
+  const isLocal = u.hostname === "localhost" || u.hostname === "127.0.0.1" || u.hostname === "::1" || u.hostname === "[::1]";
+  return {
+    ok: true,
+    url: u.toString().replace(/\/+$/, ""),
+    insecure: u.protocol === "http:" && !isLocal,
+  };
+}
+
 export function ensureDir(dir: string) {
   mkdirSync(dir, { recursive: true, mode: 0o700 });
 }
 
 export function writeAtomic(path: string, data: string | Uint8Array) {
-  const tmp = `${path}.tmp-${process.pid}`;
+  const tmp = `${path}.tmp-${process.pid}-${randomBytes(4).toString("hex")}`;
   const fd = openSync(tmp, "w", 0o600);
+  let closed = false;
   try {
     writeSync(fd, typeof data === "string" ? Buffer.from(data) : data);
     fsyncSync(fd);
-  } finally {
     closeSync(fd);
+    closed = true;
+    renameSync(tmp, path);
+  } catch (err) {
+    if (!closed) {
+      try {
+        closeSync(fd);
+      } catch {
+        // ignore
+      }
+    }
+    try {
+      unlinkSync(tmp);
+    } catch {
+      // ignore
+    }
+    throw err;
   }
-  renameSync(tmp, path);
 }
 
 export function appendPrivate(path: string, data: string | Uint8Array) {
@@ -90,8 +144,16 @@ export function loadConfig(): Config {
     submit_mode = submitEnv.trim().toLowerCase() === "never" ? "never" : "ask";
   }
 
+  const rawEndpoint =
+    process.env.FEEDBACKAX_ENDPOINT ||
+    process.env.CLAUDE_PLUGIN_OPTION_ENDPOINT ||
+    c.endpoint ||
+    "https://feedback-ax.vercel.app";
+  const checked = validateEndpointUrl(rawEndpoint);
+  const endpoint = checked.ok ? checked.url : "https://feedback-ax.vercel.app";
+
   return {
-    endpoint: (process.env.FEEDBACKAX_ENDPOINT || process.env.CLAUDE_PLUGIN_OPTION_ENDPOINT || c.endpoint || "https://feedback-ax.vercel.app").replace(/\/+$/, ""),
+    endpoint,
     upload,
     submit_mode,
     registered: c.registered,
@@ -110,5 +172,61 @@ export function logLine(msg: string) {
     appendPrivate(paths.log(), `${new Date().toISOString()} pid=${process.pid} ${msg}\n`);
   } catch {
     // ignore logging failures inside hooks
+  }
+}
+
+/**
+ * Best-effort local disk hygiene run on SessionStart:
+ * - Rotates `logs/hook.log` once it exceeds 2 MB
+ * - Removes session directories untouched for > 30 days (skipping active `currentSessionId`)
+ * - Removes dead-letter commit files older than 7 days
+ */
+export function pruneStaleFiles(currentSessionId?: string, nowMs = Date.now()): void {
+  try {
+    const logPath = paths.log();
+    if (statSync(logPath).size > MAX_HOOK_LOG_BYTES) {
+      renameSync(logPath, `${logPath}.1`);
+    }
+  } catch {
+    // missing log or rotation race
+  }
+
+  const keepName = currentSessionId ? safeName(currentSessionId) : undefined;
+  try {
+    for (const entry of readdirSync(paths.sessionsDir())) {
+      if (entry === keepName) continue;
+      const dir = join(paths.sessionsDir(), entry);
+      try {
+        const statePath = join(dir, "state.json");
+        let mtimeMs: number;
+        try {
+          mtimeMs = statSync(statePath).mtimeMs;
+        } catch {
+          mtimeMs = statSync(dir).mtimeMs;
+        }
+        if (nowMs - mtimeMs > SESSION_RETENTION_MS) {
+          rmSync(dir, { recursive: true, force: true });
+        }
+      } catch {
+        // skip
+      }
+    }
+  } catch {
+    // no sessions dir yet
+  }
+
+  try {
+    for (const entry of readdirSync(paths.dead())) {
+      const p = join(paths.dead(), entry);
+      try {
+        if (nowMs - statSync(p).mtimeMs > DEAD_QUEUE_RETENTION_MS) {
+          unlinkSync(p);
+        }
+      } catch {
+        // skip
+      }
+    }
+  } catch {
+    // no dead queue dir yet
   }
 }

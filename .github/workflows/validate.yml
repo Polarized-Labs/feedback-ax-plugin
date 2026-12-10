@@ -29,10 +29,12 @@ jobs:
             const mp = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
             const pl = JSON.parse(fs.readFileSync("plugins/feedbackax/.claude-plugin/plugin.json", "utf8"));
             const pkg = JSON.parse(fs.readFileSync("cli/package.json", "utf8"));
+            const pathsTs = fs.readFileSync("cli/src/paths.ts", "utf8");
+            const pathsVer = pathsTs.match(/export const PLUGIN_VERSION = "([^"]+)"/)?.[1];
             const hooks = JSON.parse(fs.readFileSync("plugins/feedbackax/hooks/hooks.json", "utf8"));
             if (!mp.name || !mp.owner?.name || !Array.isArray(mp.plugins) || mp.plugins.length !== 1) throw new Error("invalid marketplace.json");
             if (mp.plugins[0].version) throw new Error("marketplace entry must not duplicate version");
-            if (pl.version !== pkg.version) throw new Error(`version mismatch: plugin.json=${pl.version} cli/package.json=${pkg.version}`);
+            if (pl.version !== pkg.version || pl.version !== pathsVer) throw new Error(`version mismatch: plugin.json=${pl.version} cli/package.json=${pkg.version} paths.ts=${pathsVer}`);
             if (!hooks.hooks?.SessionStart || !hooks.hooks?.PreToolUse || !hooks.hooks?.Stop) throw new Error("missing required hooks");
             console.log("manifests ok:", pl.name, pl.version);
           '

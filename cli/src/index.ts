@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { parseArgs } from "node:util";
 import { readdirSync } from "node:fs";
-import { home, loadConfig, paths, PLUGIN_VERSION, readJson, saveConfig } from "./paths.ts";
+import { home, loadConfig, paths, PLUGIN_VERSION, readJson, saveConfig, validateEndpointUrl } from "./paths.ts";
 
 const lazy = {
   hook: () => import("./hook.ts"),
@@ -84,7 +84,14 @@ async function main(argv: string[]): Promise<number> {
     case "install": {
       const { values } = parseArgs({ args: rest, options: { endpoint: { type: "string" }, upload: { type: "string" } } });
       if (values.upload && !["hash", "none"].includes(values.upload)) throw new Error("--upload must be hash or none");
-      saveConfig({ ...(values.endpoint ? { endpoint: values.endpoint } : {}), ...(values.upload ? { upload: values.upload as "hash" | "none" } : {}) });
+      let validatedEndpoint: string | undefined;
+      if (values.endpoint) {
+        const checked = validateEndpointUrl(values.endpoint);
+        if (!checked.ok) throw new Error(`--endpoint ${checked.reason}`);
+        if (checked.insecure) console.error(`warning: endpoint uses plain HTTP (${checked.url}); HTTPS is strongly recommended`);
+        validatedEndpoint = checked.url;
+      }
+      saveConfig({ ...(validatedEndpoint ? { endpoint: validatedEndpoint } : {}), ...(values.upload ? { upload: values.upload as "hash" | "none" } : {}) });
       const { ensureDeviceKey } = await lazy.keys();
       const { ensureRegistered } = await lazy.uploader();
       const dev = ensureDeviceKey();
@@ -237,9 +244,14 @@ async function main(argv: string[]): Promise<number> {
       const { queueTelemetryEvent } = await lazy.telemetry();
       if (values.send) {
         const b = loadBundle(values.send);
+        const missing = (["product", "summary"] as const).filter((k) => !b.report[k]?.trim());
+        if (missing.length) {
+          console.log(`not sent: draft bundle is missing ${missing.join(", ")}`);
+          return 1;
+        }
         queueTelemetryEvent("approved", { scope: (b.evidence?.scope ?? "none") as string }, b.evidence?.session_id);
         const r = await submitBundle(b);
-        console.log(sentText(r.json, values.full));
+        console.log(sentText(r.json, values.full, r.status));
         return r.status === 200 || r.status === 201 ? 0 : 1;
       }
       if (values.scope && !["call", "turn", "session"].includes(values.scope)) {
@@ -283,7 +295,7 @@ async function main(argv: string[]): Promise<number> {
       }
       queueTelemetryEvent("approved", { scope: (b.evidence?.scope ?? "none") as string }, b.evidence?.session_id);
       const r = await submitBundle(b);
-      console.log(sentText(r.json, values.full));
+      console.log(sentText(r.json, values.full, r.status));
       return r.status === 200 || r.status === 201 ? 0 : 1;
     }
     default:

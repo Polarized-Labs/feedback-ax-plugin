@@ -199,13 +199,15 @@ export function stripKnownSeqs(evidence: Evidence, knownSeqs: Iterable<number>):
 
 export function buildBundle(o: ReportOptions): Bundle {
   if (o.noEvidence) {
+    const red = new Redactor(hmacKey());
+    const scrub = (s: string | undefined) => (s === undefined ? undefined : red.scrub(s, "report", []));
     const report: ReportFields = {
       product: o.fields.product ?? "",
       type: o.fields.type ?? "bug",
-      summary: o.fields.summary ?? "",
-      details: o.fields.details,
-      operation: o.fields.operation,
-      error: o.fields.error,
+      summary: scrub(o.fields.summary) ?? "",
+      details: scrub(o.fields.details),
+      operation: scrub(o.fields.operation),
+      error: scrub(o.fields.error),
       agent: o.fields.agent ?? "claude-code (feedbackax)",
     };
     return {
@@ -364,10 +366,10 @@ export function buildBundle(o: ReportOptions): Bundle {
   const report: ReportFields = {
     product: o.fields.product ?? "",
     type: o.fields.type ?? "bug",
-    summary: o.fields.summary ?? "",
-    details: o.fields.details,
-    operation: o.fields.operation ?? scrub(firstCmd),
-    error: o.fields.error ?? scrub(first?.error?.slice(0, 2000)),
+    summary: scrub(o.fields.summary) ?? "",
+    details: scrub(o.fields.details),
+    operation: scrub(o.fields.operation ?? firstCmd),
+    error: scrub(o.fields.error ?? first?.error?.slice(0, 2000)),
     agent: o.fields.agent ?? `claude-code${st.cc_version ? "/" + st.cc_version : ""} (feedbackax)`,
     tool_use_id: o.fields.tool_use_id ?? anchors[0],
   };
@@ -442,8 +444,13 @@ export function previewText(b: Bundle, full = false, draftPath?: string): string
   return out.join("\n");
 }
 
-export function sentText(json: any, full = false): string {
-  if (full || !json?.report_id) return JSON.stringify(json, null, 2);
+export function sentText(json: any, full = false, status?: number): string {
+  if (full) return JSON.stringify(json, null, 2);
+  if (!json?.report_id) {
+    const errMsg = json?.error?.message ?? json?.error ?? json?.raw ?? JSON.stringify(json);
+    const issues = Array.isArray(json?.issues) ? ` (${json.issues.join("; ")})` : "";
+    return `failed${status ? ` (HTTP ${status})` : ""}: ${errMsg}${issues}`;
+  }
   const v = json.verification ?? {};
   return [
     `sent: ${json.report_id}`,
@@ -459,7 +466,13 @@ export function writeBundle(b: Bundle): string {
   return path;
 }
 
-export const loadBundle = (path: string) => JSON.parse(readFileSync(path, "utf8")) as Bundle;
+export function loadBundle(path: string): Bundle {
+  const parsed = JSON.parse(readFileSync(path, "utf8")) as Bundle;
+  if (!parsed || typeof parsed !== "object" || !parsed.report || typeof parsed.report !== "object") {
+    throw new Error(`invalid draft bundle: ${path}`);
+  }
+  return parsed;
+}
 
 export async function confirmTty(question: string): Promise<boolean> {
   if (!process.stdin.isTTY || !process.stdout.isTTY) return false;

@@ -19,6 +19,8 @@ if [ "$EVENT" = "PreToolUse" ]; then
         *) exit 0 ;;
       esac
       ;;
+    */v1/feedback*)
+      ;;
     *) exit 0 ;;
   esac
   if [ -n "$VERSION" ] && [ -x "$BIN" ]; then

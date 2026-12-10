@@ -35,7 +35,6 @@ export async function postJson(url: string, body: unknown, timeoutMs = 5000): Pr
       status: 201,
       json: {
         report_id: id,
-        status_url: `file://${join(paths.sink(), name)}`,
         verification: { tier: (body as { evidence?: unknown })?.evidence ? "verified" : "unverified", reasons: [] },
       },
     };
@@ -122,15 +121,17 @@ export async function drainOnce(onlySession?: string): Promise<boolean> {
   for (const names of bySession.values()) {
     for (let i = 0; i < names.length; i += BATCH) {
       const chunk = names.slice(i, i + BATCH);
-      const commits: Commit[] = [];
+      const validEntries: Array<{ name: string; commit: Commit }> = [];
       for (const n of chunk) {
         try {
-          commits.push(JSON.parse(readFileSync(join(paths.queue(), n), "utf8")));
+          const commit = JSON.parse(readFileSync(join(paths.queue(), n), "utf8")) as Commit;
+          validEntries.push({ name: n, commit });
         } catch {
           toDead(n, "unreadable");
         }
       }
-      if (!commits.length) continue;
+      if (!validEntries.length) continue;
+      const commits = validEntries.map((e) => e.commit);
       let { status, json } = await postJson(`${cfg.endpoint}/v1/commits`, { commits });
       if (isRetryableStatus(status)) return false;
       if ((json.results ?? []).some((r: { reason?: string }) => r.reason?.startsWith("unknown device"))) {
@@ -139,13 +140,17 @@ export async function drainOnce(onlySession?: string): Promise<boolean> {
         if (isRetryableStatus(status)) return false;
       }
       const results: { seq_to: number; status: string; reason?: string }[] = json.results ?? [];
-      for (const n of chunk) {
-        const seqTo = Number(n.split(".").at(-3));
-        const r = results.find((x) => x.seq_to === seqTo);
+      for (const { name: n, commit } of validEntries) {
+        const r = results.find((x) => x.seq_to === commit.seq_to);
         if (status >= 400 && !r) toDead(n, `${status} ${JSON.stringify(json).slice(0, 200)}`);
         else if (!r) continue;
-        else if (r.status === "stored" || r.status === "duplicate") unlinkSync(join(paths.queue(), n));
-        else toDead(n, `${r.status}: ${r.reason ?? ""}`);
+        else if (r.status === "stored" || r.status === "duplicate") {
+          try {
+            unlinkSync(join(paths.queue(), n));
+          } catch {
+            // already removed
+          }
+        } else toDead(n, `${r.status}: ${r.reason ?? ""}`);
       }
     }
   }

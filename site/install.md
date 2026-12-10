@@ -22,8 +22,14 @@ claude plugin marketplace add Polarized-Labs/feedback-ax-plugin
 claude plugin install feedbackax@feedback-ax
 ```
 
-3. Confirm `feedbackax@feedback-ax` is enabled with `claude plugin list`.
-4. Reply to the user with ONLY a short confirmation telling them how to activate it — for example:
+3. Pre-warm the CLI binary now so the very first session records evidence immediately:
+
+```sh
+sh "$(ls -d "$HOME"/.claude/plugins/cache/feedback-ax/feedbackax/*/scripts/install-binary.sh 2>/dev/null | sort -V | tail -n 1)"
+```
+
+4. Confirm `feedbackax@feedback-ax` is enabled with `claude plugin list`.
+5. Reply to the user with ONLY a short confirmation telling them how to activate it — for example:
 
 > Installed **feedback.ax**! Run `/reload-plugins` (or start a new Claude Code session) to activate it, and you're all set.
 

@@ -1,7 +1,7 @@
 // Anonymous install-scoped usage telemetry: persists install_id in `${home()}/install.json`,
 // queues events to `${home()}/queue/events.jsonl`, and drains them in batches <= 50 via uploader.
-import { randomUUID } from "node:crypto";
-import { readFileSync, statSync, unlinkSync } from "node:fs";
+import { randomBytes, randomUUID } from "node:crypto";
+import { readFileSync, renameSync, statSync, unlinkSync } from "node:fs";
 import { appendPrivate, ensureDir, home, loadConfig, paths, PLUGIN_VERSION, readJson, writeAtomic } from "./paths.ts";
 
 export type TelemetryEventName =
@@ -111,12 +111,24 @@ export async function drainTelemetryEvents(
   isRetryable: (status: number) => boolean,
 ): Promise<boolean> {
   if (telemetryDisabled()) return true;
-  let raw: string;
+
+  // Atomically claim the current queue file by renaming it before reading/POSTing, so concurrent
+  // hooks appending to `events.jsonl` during network I/O are never overwritten or deleted.
+  const queuePath = paths.eventsQueue();
+  const drainingPath = `${queuePath}.draining-${process.pid}-${randomBytes(4).toString("hex")}`;
   try {
-    raw = readFileSync(paths.eventsQueue(), "utf8");
+    renameSync(queuePath, drainingPath);
   } catch {
     return true;
   }
+
+  let raw: string;
+  try {
+    raw = readFileSync(drainingPath, "utf8");
+  } catch {
+    return true;
+  }
+
   const now = Date.now();
   const parsed: QueuedEvent[] = [];
   for (const line of raw.split("\n")) {
@@ -132,9 +144,10 @@ export async function drainTelemetryEvents(
       // drop corrupt line
     }
   }
+
   if (parsed.length === 0) {
     try {
-      unlinkSync(paths.eventsQueue());
+      unlinkSync(drainingPath);
     } catch {
       // ignore
     }
@@ -175,18 +188,18 @@ export async function drainTelemetryEvents(
     }
   }
 
-  if (remaining.length === 0) {
+  if (remaining.length > 0) {
     try {
-      unlinkSync(paths.eventsQueue());
+      ensureDir(paths.queue());
+      appendPrivate(queuePath, remaining.map((e) => JSON.stringify(e)).join("\n") + "\n");
     } catch {
       // ignore
     }
-    return true;
   }
   try {
-    writeAtomic(paths.eventsQueue(), remaining.map((e) => JSON.stringify(e)).join("\n") + "\n");
+    unlinkSync(drainingPath);
   } catch {
     // ignore
   }
-  return false;
+  return remaining.length === 0;
 }

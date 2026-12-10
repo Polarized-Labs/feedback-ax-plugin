@@ -6,7 +6,7 @@ import { hex, sha256 } from "../core/hash.ts";
 import { normWs, safeParse } from "../core/pairing.ts";
 import type { Commit } from "../core/types.ts";
 import { isHeld } from "./lock.ts";
-import { activeHomePointer, defaultHome, ensureDir, home, loadConfig, logLine, paths, readJson, writeAtomic } from "./paths.ts";
+import { activeHomePointer, defaultHome, ensureDir, home, loadConfig, logLine, paths, pruneStaleFiles, readJson, writeAtomic } from "./paths.ts";
 import { ingest, recentSessionsWithFailures, sessionFiles, subagentFiles, unreportedFailures, type State } from "./session.ts";
 import { hasQueuedTelemetryEvents, queueTelemetryEvent } from "./telemetry.ts";
 
@@ -58,7 +58,13 @@ const isOwnCommand = (p: any) => typeof p?.tool_input?.command === "string" && /
 
 export function isSubmitCommand(cmd: unknown): boolean {
   if (typeof cmd !== "string") return false;
-  return /\b(feedbackax|fx\.sh)\b/.test(cmd) && /(?:^|\s)(--yes|--send)(?=$|\s|=)/.test(cmd);
+  if (/\b(feedbackax|fx\.sh)\b/.test(cmd) && /(?:^|\s|['"])(--yes|--send)(?=$|\s|=|['"])/.test(cmd)) {
+    return true;
+  }
+  if (/\b(curl|wget)\b/.test(cmd) && /\/v1\/feedback(?=$|\s|['"?])/.test(cmd)) {
+    return true;
+  }
+  return false;
 }
 
 function nudgeIntervalMs(): number {
@@ -256,6 +262,7 @@ export async function runHook(arg: string): Promise<void> {
 
     if (name === "SessionStart") {
       pointActiveHome();
+      pruneStaleFiles(sid);
       queueTelemetryEvent(
         "session_start",
         {
@@ -267,11 +274,12 @@ export async function runHook(arg: string): Promise<void> {
       );
       const envFile = process.env.CLAUDE_ENV_FILE;
       if (envFile) {
-        const binDir = paths.binCurrent().replace(/'/g, `'\\''`);
-        const homeDir = home().replace(/'/g, `'\\''`);
+        const binDir = paths.binCurrent().replace(/[\r\n]/g, "").replace(/'/g, `'\\''`);
+        const homeDir = home().replace(/[\r\n]/g, "").replace(/'/g, `'\\''`);
+        const safeSid = sid.replace(/[^A-Za-z0-9._-]/g, "");
         appendFileSync(
           envFile,
-          `export PATH='${binDir}':"$PATH"\nexport FEEDBACKAX_HOME='${homeDir}'\nexport FEEDBACKAX_SESSION_ID='${sid.replace(/'/g, "")}'\n`,
+          `export PATH='${binDir}':"$PATH"\nexport FEEDBACKAX_HOME='${homeDir}'\nexport FEEDBACKAX_SESSION_ID='${safeSid}'\n`,
         );
       }
       out = JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: sessionStartContext(sid) } });

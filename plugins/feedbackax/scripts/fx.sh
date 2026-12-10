@@ -15,9 +15,17 @@ if [ -n "$VERSION" ] && [ -x "$BIN" ]; then
   exec "$BIN" "$@"
 fi
 
+# Attempt synchronous install on first CLI invocation so /feedbackax:status and /feedbackax:report work immediately.
 mkdir -p "$DATA" 2>/dev/null || true
-nohup sh "$ROOT/scripts/install-binary.sh" "$VERSION" </dev/null >>"$DATA/install.log" 2>&1 &
-echo "feedbackax binary not installed yet (downloading v${VERSION} in background)."
+if [ -n "$VERSION" ]; then
+  sh "$ROOT/scripts/install-binary.sh" "$VERSION" </dev/null >>"$DATA/install.log" 2>&1 || true
+  if [ -x "$BIN" ]; then
+    export CLAUDE_PLUGIN_DATA="$DATA"
+    exec "$BIN" "$@"
+  fi
+fi
+
+echo "feedbackax binary not installed yet (v${VERSION})."
 if [ -f "$DATA/install.log" ]; then
   echo "--- install.log (tail) ---"
   tail -n 20 "$DATA/install.log"

@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isRetryableStatus } from "../src/uploader.ts";
 import { isSubmitCommand } from "../src/hook.ts";
+import { PLUGIN_VERSION } from "../src/paths.ts";
 
 const CLI = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 
@@ -51,10 +52,10 @@ function setup() {
 
 test("selftest-crypto and --version pass", () => {
   const { home } = setup();
-  assert.equal(cli(home, ["--version"]).stdout.trim(), "0.1.2");
+  assert.equal(cli(home, ["--version"]).stdout.trim(), PLUGIN_VERSION);
   const r = cli(home, ["selftest-crypto"]);
   assert.equal(r.status, 0, r.stderr);
-  assert.match(r.stdout, /^ok \(0\.1\.2/);
+  assert.ok(r.stdout.startsWith(`ok (${PLUGIN_VERSION}`));
 });
 
 test("hook: silent failure recording and once-per-day Stop nudge", () => {
