@@ -30,6 +30,13 @@ export async function postJson(url: string, body: unknown, timeoutMs = 5000): Pr
       const events = ((body as { events?: unknown[] })?.events ?? []);
       return { status: 202, json: { ok: true, accepted: events.length } };
     }
+    if (url.endsWith("/v1/products")) {
+      const p = body as { name?: string };
+      return {
+        status: 201,
+        json: { product_id: `prd_sink_${Date.now()}`, name: p?.name ?? "product", created: true },
+      };
+    }
     const id = `rpt_sink_${Date.now()}`;
     return {
       status: 201,
@@ -69,6 +76,28 @@ export async function fetchKnownSeqs(endpoint: string, sessionId: string, timeou
   } catch {
     return [];
   }
+}
+
+export async function resolveProducts(query: string, timeoutMs = 5000): Promise<{ status: number; json: any }> {
+  const q = query.trim();
+  if (process.env.FEEDBACKAX_SINK === "file") {
+    return { status: 200, json: { query: q, candidates: [] } };
+  }
+  const cfg = loadConfig();
+  const url = `${cfg.endpoint.replace(/\/+$/, "")}/v1/products/resolve?q=${encodeURIComponent(q)}`;
+  const res = await fetch(url, {
+    method: "GET",
+    headers: { accept: "application/json" },
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  const text = await res.text();
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { raw: text };
+  }
+  return { status: res.status, json };
 }
 
 export async function ensureRegistered(force = false): Promise<string> {

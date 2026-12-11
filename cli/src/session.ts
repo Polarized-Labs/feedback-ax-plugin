@@ -44,6 +44,7 @@ export type State = {
   cc_version?: string;
   key_id: string;
   failures: Record<string, FailureInfo>;
+  external_tools?: string[];
   nudged: Record<string, number>;
   reported_tool_use_ids?: string[];
   created_at: string;
@@ -69,6 +70,7 @@ export function newState(sessionId: string, keyId: string): State {
     sources: {},
     key_id: keyId,
     failures: {},
+    external_tools: [],
     nudged: {},
     reported_tool_use_ids: [],
     created_at: now,

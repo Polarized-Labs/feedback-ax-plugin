@@ -1,7 +1,7 @@
 {
   "name": "feedbackax",
   "displayName": "feedback.ax",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "description": "Report product problems agents hit, with evidence frozen as it happens. Hash-only during sessions; you approve every report.",
   "author": {
     "name": "feedback.ax",

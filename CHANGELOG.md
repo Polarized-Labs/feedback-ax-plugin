@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4
+
+- Closed the ungated `POST /v1/products` path: added `feedbackax resolve <query>` and `--product-url` / `--product-name` / `--product-identifier` on `report`, deferring product creation into `submitBundle()` at send time (gated by `PreToolUse`, honoring `FEEDBACKAX_SINK=file` and `FEEDBACKAX_ENDPOINT`), and gated direct `curl`/`wget` calls to `/v1/products` in `PreToolUse`.
+- Added silent-friction support: `Stop` check-in now prompts once per interval when third-party external tools ran without command failures (for wrong output, forced workarounds, downgrades, or doc mismatches), and `report` automatically anchors verified evidence to the turn's `PostToolUse` call when no failure occurred.
+- Fixed reminder command labels in `commandVerb()` for chained commands (`mkdir ... && gh ...`, `export X=...; ax ...`, pipelines, and `sh -c` wrappers) so setup/plumbing prefixes are skipped and error output disambiguates failing commands.
+- Removed overly broad third-party token regexes (keeping `fbx_live_*`/`fbx_test_*` and `whsec_*`) and allowlisted `cli/test/hardening.test.ts` in `.gitleaks.toml`.
+
 ## 0.1.3
 
 - Scrubbed explicit `--summary`, `--details`, `--operation`, and `--error` report flags through `Redactor` in both standard and `--no-evidence` modes, and added redaction rules for feedback.ax API keys (`fbx_live_*` / `fbx_test_*`) and webhook signing secrets (`whsec_*`).

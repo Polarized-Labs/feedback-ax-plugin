@@ -19,7 +19,7 @@ if [ "$EVENT" = "PreToolUse" ]; then
         *) exit 0 ;;
       esac
       ;;
-    */v1/feedback*)
+    */v1/feedback*|*/v1/products*)
       ;;
     *) exit 0 ;;
   esac

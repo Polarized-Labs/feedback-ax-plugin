@@ -1,24 +1,49 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isSubmitCommand } from "../src/hook.ts";
+import { fileURLToPath } from "node:url";
+import { commandVerb, extractExternalTools, isSubmitCommand } from "../src/hook.ts";
 import { paths, pruneStaleFiles, validateEndpointUrl } from "../src/paths.ts";
 import { buildBundle, sentText } from "../src/report.ts";
 import { drainTelemetryEvents, queueTelemetryEvent } from "../src/telemetry.ts";
 
-test("isSubmitCommand catches quoted flags and direct curl/wget /v1/feedback calls", () => {
-  assert.equal(isSubmitCommand('sh fx.sh report --yes --product foo --summary bar'), true);
+const CLI = fileURLToPath(new URL("../src/index.ts", import.meta.url));
+
+test("isSubmitCommand catches quoted flags, multi-line commands, and direct curl/wget to /v1/feedback or /v1/products", () => {
+  assert.equal(isSubmitCommand("sh fx.sh report --yes --product foo --summary bar"), true);
   assert.equal(isSubmitCommand('feedbackax report "--send" /tmp/draft.json'), true);
   assert.equal(isSubmitCommand("feedbackax report '--yes' --product foo"), true);
+  assert.equal(isSubmitCommand("sh fx.sh report \\\n  --product foo \\\n  --summary bar \\\n  --yes"), true);
   assert.equal(isSubmitCommand("curl -sS https://feedback-ax.vercel.app/v1/feedback -d '{}'"), true);
   assert.equal(isSubmitCommand("wget --post-data='{}' https://feedback.ax/v1/feedback"), true);
+  assert.equal(isSubmitCommand("curl -sS -X POST https://feedback-ax.vercel.app/v1/products -d '{\"name\":\"Prisma\"}'"), true);
+  assert.equal(isSubmitCommand("curl -sS https://feedback-ax.vercel.app/v1/products \\\n  -H 'content-type: application/json' \\\n  -d '{}'"), true);
 
   // Non-submit commands must remain unaffected
   assert.equal(isSubmitCommand("sh fx.sh report --dry-run --product foo --summary bar"), false);
+  assert.equal(isSubmitCommand("sh fx.sh resolve prisma"), false);
   assert.equal(isSubmitCommand("curl -sS https://feedback-ax.vercel.app/v1/products/resolve?q=foo"), false);
   assert.equal(isSubmitCommand("git status"), false);
+});
+
+test("commandVerb picks the real tool in shell chains instead of setup/plumbing prefixes", () => {
+  assert.equal(commandVerb("mkdir -p /tmp/work && gh pr list"), "gh pr");
+  assert.equal(commandVerb("export AX_TOKEN=abc; ax query --table calls"), "ax query");
+  assert.equal(commandVerb("cd /tmp/app && export NODE_ENV=test && npx -y prisma migrate dev"), "npx prisma");
+  assert.equal(commandVerb("cat data.json | jq '.items[].id'"), "jq");
+  assert.equal(commandVerb("gh api /repos/foo/bar | head -n 20"), "gh api");
+  assert.equal(commandVerb("curl -sS https://api.example.com | jq .", "curl: (7) Failed to connect"), "curl");
+  assert.equal(commandVerb("curl -sS https://api.example.com | jq .", "jq: parse error at line 1"), "jq");
+  assert.equal(commandVerb('sh -c "export X=1; ax run"'), "ax run");
+  assert.equal(commandVerb("./node_modules/.bin/prisma generate"), "prisma generate");
+  assert.equal(commandVerb("echo hi"), "echo hi");
+
+  assert.deepEqual(extractExternalTools("mkdir -p /tmp/x && cd /tmp/x && ls -la"), []);
+  assert.deepEqual(extractExternalTools("cat data.json | jq '.items[].id'"), ["jq"]);
+  assert.deepEqual(extractExternalTools("export X=1; prisma migrate dev && gh pr status"), ["prisma migrate", "gh pr"]);
 });
 
 test("buildBundle scrubs explicit CLI fields (--summary, --details, --operation, --error) even in --no-evidence mode", () => {
@@ -146,4 +171,158 @@ test("drainTelemetryEvents does not lose events appended while POST is in flight
 test("sentText surfaces HTTP error details clearly", () => {
   const errLine = sentText({ error: "invalid_request", issues: ["summary: required"] }, false, 400);
   assert.equal(errLine, "failed (HTTP 400): invalid_request (summary: required)");
+});
+
+test("resolve and deferred product creation stay gated and respect FEEDBACKAX_SINK=file", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-prod-gate-"));
+  const homeDir = join(dir, "home");
+  const envVars = { ...process.env, FEEDBACKAX_HOME: homeDir, FEEDBACKAX_ENDPOINT: "http://127.0.0.1:9", FEEDBACKAX_SINK: "file", CLAUDE_ENV_FILE: "" };
+  try {
+    // resolve respects file sink with zero network calls
+    const res = spawnSync(process.execPath, ["--no-warnings", CLI, "resolve", "prisma"], { env: envVars, encoding: "utf8" });
+    assert.equal(res.status, 0, res.stdout + res.stderr);
+    assert.deepEqual(JSON.parse(res.stdout), { query: "prisma", candidates: [] });
+
+    // --dry-run stores create_product in bundle without hitting /v1/products
+    const dry = spawnSync(
+      process.execPath,
+      [
+        "--no-warnings",
+        CLI,
+        "report",
+        "--no-evidence",
+        "--product",
+        "Prisma",
+        "--product-url",
+        "https://www.prisma.io",
+        "--product-identifier",
+        "prisma",
+        "--type",
+        "confusing",
+        "--summary",
+        "npm i prisma installs an 8.0 RC CLI",
+        "--dry-run",
+      ],
+      { env: envVars, encoding: "utf8" },
+    );
+    assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /new catalog entry on send: Prisma, https:\/\/www\.prisma\.io/);
+    assert.equal(existsSync(join(homeDir, "sink")), false);
+
+    const draftMatch = dry.stdout.match(/draft:\s+(\S+)/);
+    assert.ok(draftMatch, "expected draft path in dry-run output");
+    const draftPath = draftMatch[1];
+
+    // --send creates product via file sink first, then submits feedback referencing the returned product_id
+    const sent = spawnSync(process.execPath, ["--no-warnings", CLI, "report", "--send", draftPath], { env: envVars, encoding: "utf8" });
+    assert.equal(sent.status, 0, sent.stdout + sent.stderr);
+    assert.match(sent.stdout, /sent: rpt_sink_/);
+
+    const sinkDir = join(homeDir, "sink");
+    const sinkFiles = readdirSync(sinkDir);
+    const prodFile = sinkFiles.find((f) => f.includes("v1_products"));
+    const fbFile = sinkFiles.find((f) => f.includes("v1_feedback"));
+    assert.ok(prodFile, "expected v1_products write in file sink");
+    assert.ok(fbFile, "expected v1_feedback write in file sink");
+
+    const prodPayload = JSON.parse(readFileSync(join(sinkDir, prodFile), "utf8"));
+    assert.equal(prodPayload.body.name, "Prisma");
+    assert.equal(prodPayload.body.url, "https://www.prisma.io");
+    assert.ok(prodPayload.body.identifiers.includes("prisma"));
+
+    const fbPayload = JSON.parse(readFileSync(join(sinkDir, fbFile), "utf8"));
+    assert.match(fbPayload.body.product, /^prd_sink_/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("silent friction triggers Stop nudge for external tools and builds verified evidence without failures", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-silent-"));
+  const homeDir = join(dir, "home");
+  const envVars = {
+    ...process.env,
+    FEEDBACKAX_HOME: homeDir,
+    FEEDBACKAX_ENDPOINT: "http://127.0.0.1:9",
+    FEEDBACKAX_SINK: "file",
+    FEEDBACKAX_NUDGE_INTERVAL_MS: "0",
+    CLAUDE_ENV_FILE: "",
+  };
+  const runHookCmd = (payload: object) =>
+    spawnSync(process.execPath, ["--no-warnings", CLI, "hook", (payload as any).hook_event_name], {
+      input: JSON.stringify(payload),
+      env: envVars,
+      encoding: "utf8",
+    });
+
+  try {
+    // Session 1: only plumbing commands -> Stop must stay quiet
+    const s1 = "sess-plumbing";
+    const t1 = join(dir, "s1.jsonl");
+    writeFileSync(t1, "");
+    runHookCmd({ session_id: s1, transcript_path: t1, hook_event_name: "SessionStart" });
+    runHookCmd({ session_id: s1, transcript_path: t1, hook_event_name: "PostToolUse", tool_name: "Bash", tool_use_id: "toolu_p1", tool_input: { command: "mkdir -p /tmp/x && cd /tmp/x && ls" }, tool_response: { stdout: "" } });
+    const stopPlumbing = runHookCmd({ session_id: s1, transcript_path: t1, hook_event_name: "Stop" });
+    assert.equal(stopPlumbing.stdout.trim(), "");
+
+    // Session 2: jq runs with exit 0 (no PostToolUseFailure) -> Stop emits silent-friction check-in
+    const s2 = "sess-jq";
+    const t2 = join(dir, "s2.jsonl");
+    writeFileSync(t2, "");
+    runHookCmd({ session_id: s2, transcript_path: t2, hook_event_name: "SessionStart" });
+    appendFileSync(
+      t2,
+      JSON.stringify({ type: "assistant", uuid: "a1", timestamp: "2026-12-10T10:00:00.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_jq1", name: "Bash", input: { command: "cat ids.json | jq '.items[].id'" } }] } }) + "\n",
+    );
+    runHookCmd({
+      session_id: s2,
+      transcript_path: t2,
+      hook_event_name: "PostToolUse",
+      tool_name: "Bash",
+      tool_use_id: "toolu_jq1",
+      tool_input: { command: "cat ids.json | jq '.items[].id'" },
+      tool_response: { stdout: "9007199254740992\n", stderr: "", interrupted: false, isImage: false },
+    });
+    appendFileSync(
+      t2,
+      JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-12-10T10:00:01.000Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_jq1", is_error: false, content: "9007199254740992\n" }] }, toolUseResult: { stdout: "9007199254740992\n", stderr: "", interrupted: false, isImage: false } }) + "\n",
+    );
+
+    const stopJq = runHookCmd({ session_id: s2, transcript_path: t2, hook_event_name: "Stop" });
+    assert.ok(stopJq.stdout.trim().length > 0, "expected silent-friction nudge for jq");
+    const nudgeParsed = JSON.parse(stopJq.stdout);
+    assert.match(nudgeParsed.hookSpecificOutput.additionalContext, /\bjq\b/);
+    assert.match(nudgeParsed.hookSpecificOutput.additionalContext, /workaround|downgrade|wrong/i);
+
+    // Drafting & sending a report WITHOUT --tool-use-id and WITHOUT any PostToolUseFailure verifies cleanly
+    const rep = spawnSync(
+      process.execPath,
+      [
+        "--no-warnings",
+        CLI,
+        "report",
+        "--session",
+        s2,
+        "--product",
+        "jq",
+        "--product-url",
+        "https://jqlang.github.io/jq/",
+        "--type",
+        "bug",
+        "--summary",
+        "jq 1.6 silently rounds 64-bit integer IDs",
+        "--yes",
+      ],
+      { env: envVars, encoding: "utf8" },
+    );
+    assert.equal(rep.status, 0, rep.stdout + rep.stderr);
+    assert.match(rep.stdout, /verification: verified/);
+    assert.match(rep.stdout, /toolu_jq1/);
+
+    // Once reported, silent-friction nudge stops firing for this session
+    const stopAfterReport = runHookCmd({ session_id: s2, transcript_path: t2, hook_event_name: "Stop" });
+    assert.equal(stopAfterReport.stdout.trim(), "");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });

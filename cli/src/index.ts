@@ -20,8 +20,10 @@ const lazy = {
 const USAGE = `feedbackax ${PLUGIN_VERSION}
   install  [--endpoint URL] [--upload hash|none]   create device key and register it
   hook <Event>                                    run by Claude Code on each hook event
+  resolve  <query>                                look up a product_id in the catalog
   failures [--hours N] [--session ID] [--all] [--json]  list recent tool failures across sessions
-  report   --product P --type T --summary S [--tool-use-id ID]... [--last-failures N]
+  report   --product P --type T --summary S [--product-url URL] [--product-name N]
+           [--product-identifier ID]... [--tool-use-id ID]... [--last-failures N]
            [--scope call|turn|session] [--operation O] [--error E] [--details D]
            [--agent A] [--session ID] [--no-evidence] [--dry-run | --yes] [--full]
   report   --send <bundle.json>                   send a previously saved draft bundle
@@ -40,7 +42,7 @@ async function sessionArg(v: string | undefined, toolUseIds: string[] = []): Pro
   return sid;
 }
 
-const VALUE_OPTS = new Set(["--session", "--tool-use-id", "--last-failures", "--scope", "--hours", "--product", "--type", "--summary", "--details", "--operation", "--error", "--agent", "--send", "--bundle", "--endpoint", "--upload"]);
+const VALUE_OPTS = new Set(["--session", "--tool-use-id", "--last-failures", "--scope", "--hours", "--product", "--product-name", "--product-url", "--product-identifier", "--type", "--summary", "--details", "--operation", "--error", "--agent", "--send", "--bundle", "--endpoint", "--upload"]);
 function glueValues(args: string[]): string[] {
   const out: string[] = [];
   for (let i = 0; i < args.length; i++) {
@@ -162,6 +164,14 @@ async function main(argv: string[]): Promise<number> {
       }
       return 0;
     }
+    case "resolve": {
+      const q = rest.join(" ").trim();
+      if (!q) throw new Error("usage: feedbackax resolve <query>");
+      const { resolveProducts } = await lazy.uploader();
+      const r = await resolveProducts(q);
+      console.log(JSON.stringify(r.json, null, 2));
+      return r.status >= 200 && r.status < 300 ? 0 : 1;
+    }
     case "failures": {
       const { values } = parseArgs({
         args: rest,
@@ -226,6 +236,9 @@ async function main(argv: string[]): Promise<number> {
           "last-failures": { type: "string" },
           scope: { type: "string" },
           product: { type: "string" },
+          "product-name": { type: "string" },
+          "product-url": { type: "string" },
+          "product-identifier": { type: "string", multiple: true },
           type: { type: "string" },
           summary: { type: "string" },
           details: { type: "string" },
@@ -266,6 +279,9 @@ async function main(argv: string[]): Promise<number> {
         scope: (values.scope as "call" | "turn" | "session" | undefined) ?? "turn",
         noEvidence: values["no-evidence"],
         fields: { product: values.product, type: values.type, summary: values.summary, details: values.details, operation: values.operation, error: values.error, agent: values.agent },
+        createProduct: values["product-url"]
+          ? { name: values["product-name"], url: values["product-url"], identifiers: values["product-identifier"] }
+          : undefined,
       });
       const path = writeBundle(b);
       queueTelemetryEvent(

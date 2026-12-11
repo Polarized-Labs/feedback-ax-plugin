@@ -7,7 +7,7 @@ import { indexTranscript, safeParse, type HookEvent } from "../core/pairing.ts";
 import type { Commit, Evidence, EvidenceItem, EvidenceScope } from "../core/types.ts";
 import { hmacKey } from "./keys.ts";
 import { readChain, readCommits, readFrames, type Frame } from "./logs.ts";
-import { ensureDir, home, loadConfig, writeAtomic } from "./paths.ts";
+import { ensureDir, home, loadConfig, validateEndpointUrl, writeAtomic } from "./paths.ts";
 import { Redactor, type StructuralContext } from "./redact.ts";
 import { findSessionByToolUseId, ingest, loadState, markReported, sessionFiles, type ChainRecord } from "./session.ts";
 import { drainOnce, fetchKnownSeqs, postJson } from "./uploader.ts";
@@ -30,17 +30,44 @@ export type ReportFields = {
   tool_use_id?: string;
 };
 
+export type CreateProductSpec = {
+  name: string;
+  url: string;
+  identifiers?: string[];
+};
+
 export type ReportOptions = {
   session?: string;
   toolUseIds: string[];
   lastFailures?: number;
   scope?: EvidenceScope;
   fields: Partial<ReportFields>;
+  createProduct?: Partial<CreateProductSpec>;
   noSweep?: boolean;
   noEvidence?: boolean;
 };
 
-export type Bundle = { report: ReportFields; evidence: Evidence | null; preview: Record<string, unknown> };
+export type Bundle = {
+  report: ReportFields;
+  create_product?: CreateProductSpec;
+  evidence: Evidence | null;
+  preview: Record<string, unknown>;
+};
+
+function normalizeCreateProduct(spec: Partial<CreateProductSpec> | undefined, productField: string): CreateProductSpec | undefined {
+  const rawUrl = spec?.url?.trim();
+  if (!rawUrl || /^prd_[a-z0-9]+$/i.test(productField.trim())) return undefined;
+  const checked = validateEndpointUrl(rawUrl);
+  if (!checked.ok) throw new Error(`--product-url ${checked.reason}`);
+  const name = (spec?.name?.trim() || productField.trim());
+  if (!name) throw new Error("--product or --product-name is required when --product-url is set");
+  const ids = [...new Set([...(spec?.identifiers ?? []), productField].map((s) => s.trim()).filter(Boolean))];
+  return {
+    name,
+    url: checked.url,
+    ...(ids.length > 0 ? { identifiers: ids } : {}),
+  };
+}
 
 const isOwn = (h: any) => typeof h?.tool_input?.command === "string" && /\b(feedbackax|fx\.sh)\b/.test(h.tool_input.command);
 
@@ -198,11 +225,14 @@ export function stripKnownSeqs(evidence: Evidence, knownSeqs: Iterable<number>):
 }
 
 export function buildBundle(o: ReportOptions): Bundle {
+  const productVal = o.fields.product?.trim() || o.createProduct?.name?.trim() || "";
+  const createProduct = normalizeCreateProduct(o.createProduct, productVal);
+
   if (o.noEvidence) {
     const red = new Redactor(hmacKey());
     const scrub = (s: string | undefined) => (s === undefined ? undefined : red.scrub(s, "report", []));
     const report: ReportFields = {
-      product: o.fields.product ?? "",
+      product: productVal,
       type: o.fields.type ?? "bug",
       summary: scrub(o.fields.summary) ?? "",
       details: scrub(o.fields.details),
@@ -212,6 +242,7 @@ export function buildBundle(o: ReportOptions): Bundle {
     };
     return {
       report,
+      ...(createProduct ? { create_product: createProduct } : {}),
       evidence: null,
       preview: {
         session: o.session ?? null,
@@ -238,8 +269,15 @@ export function buildBundle(o: ReportOptions): Bundle {
     const fails = hooks.filter(({ h }) => h.hook_event_name === "PostToolUseFailure" && h.tool_use_id && !isOwn(h));
     anchors = fails.slice(-(o.lastFailures ?? 1)).map(({ h }) => h.tool_use_id!);
   }
+  if (anchors.length === 0 && o.lastFailures === undefined) {
+    // Silent-friction fallback: anchor on the most recent non-own PostToolUse call (preferring Bash or MCP).
+    const uses = hooks.filter(({ h }) => h.hook_event_name === "PostToolUse" && h.tool_use_id && !isOwn(h));
+    const external = uses.filter(({ h }) => h.tool_name === "Bash" || (typeof h.tool_name === "string" && h.tool_name.startsWith("mcp__")));
+    const pool = external.length > 0 ? external : uses;
+    if (pool.length > 0) anchors = [pool[pool.length - 1].h.tool_use_id!];
+  }
   anchors = [...new Set(anchors)];
-  if (anchors.length === 0) throw new Error("no anchors: pass --tool-use-id, or there are no recorded failures in this session");
+  if (anchors.length === 0) throw new Error("no anchors: pass --tool-use-id, or there are no recorded tool calls in this session");
 
   const lineText = new Map<string, string>();
   for (const [sourceId, src] of Object.entries(st.sources)) {
@@ -364,7 +402,7 @@ export function buildBundle(o: ReportOptions): Bundle {
   const scrub = (s: string | undefined) => (s === undefined ? undefined : red.scrub(s, "report", []));
   const firstCmd = typeof (first?.tool_input as any)?.command === "string" ? (first!.tool_input as any).command : first?.tool_name;
   const report: ReportFields = {
-    product: o.fields.product ?? "",
+    product: productVal,
     type: o.fields.type ?? "bug",
     summary: scrub(o.fields.summary) ?? "",
     details: scrub(o.fields.details),
@@ -396,17 +434,20 @@ export function buildBundle(o: ReportOptions): Bundle {
     bytes: Buffer.byteLength(JSON.stringify(evidence)),
     local_checks: { ok: hashes.ok && toolCalls.ok, problems: [...hashes.problems, ...toolCalls.problems] },
   };
-  return { report, evidence, preview };
+  return { report, ...(createProduct ? { create_product: createProduct } : {}), evidence, preview };
 }
 
 export function previewText(b: Bundle, full = false, draftPath?: string): string {
   const r = b.report;
   const p = b.preview as any;
   const cfg = loadConfig();
+  const productLine = b.create_product
+    ? `${r.product || b.create_product.name} (new catalog entry on send: ${b.create_product.name}, ${b.create_product.url})`
+    : r.product || "(missing: pass --product)";
   const out = [
     "feedback.ax report (not sent yet)",
     `  endpoint:  ${cfg.endpoint}`,
-    `  product:   ${r.product || "(missing: pass --product)"}`,
+    `  product:   ${productLine}`,
     `  type:      ${r.type}`,
     `  summary:   ${r.summary || "(missing: pass --summary)"}`,
     `  operation: ${r.operation ?? ""}`,
@@ -499,7 +540,19 @@ export async function submitBundle(b: Bundle) {
       evidenceToSend = stripKnownSeqs(b.evidence, knownSeqs);
     }
   }
-  const body = evidenceToSend ? { ...b.report, evidence: evidenceToSend } : { ...b.report };
+  let productField = b.report.product;
+  if (b.create_product && !/^prd_[a-z0-9]+$/i.test(productField.trim())) {
+    try {
+      const prodRes = await postJson(`${cfg.endpoint}/v1/products`, b.create_product, 10000);
+      if ((prodRes.status === 200 || prodRes.status === 201) && typeof prodRes.json?.product_id === "string") {
+        productField = prodRes.json.product_id;
+      }
+    } catch {
+      // Fall back to submitting with the product name string so feedback isn't lost.
+    }
+  }
+  const reportBody = { ...b.report, product: productField };
+  const body = evidenceToSend ? { ...reportBody, evidence: evidenceToSend } : reportBody;
   const res = await postJson(`${cfg.endpoint}/v1/feedback`, body, 15000);
   if ((res.status === 200 || res.status === 201) && b.evidence && b.evidence.anchors.length > 0) {
     try {
