@@ -326,3 +326,109 @@ test("silent friction triggers Stop nudge for external tools and builds verified
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("default anchor selection matches --operation/--product and skips housekeeping kill failures", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-anchor-"));
+  const homeDir = join(dir, "home");
+  const t = join(dir, "s.jsonl");
+  writeFileSync(t, "");
+  const envVars = {
+    ...process.env,
+    FEEDBACKAX_HOME: homeDir,
+    FEEDBACKAX_ENDPOINT: "http://127.0.0.1:9",
+    FEEDBACKAX_SINK: "file",
+    CLAUDE_ENV_FILE: "",
+  };
+  const runHookCmd = (payload: object) =>
+    spawnSync(process.execPath, ["--no-warnings", CLI, "hook", (payload as any).hook_event_name], {
+      input: JSON.stringify(payload),
+      env: envVars,
+      encoding: "utf8",
+    });
+
+  try {
+    const sid = "sess-prisma-kill";
+    runHookCmd({ session_id: sid, transcript_path: t, hook_event_name: "SessionStart" });
+    // Real tool failure
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "assistant", uuid: "a1", timestamp: "2026-12-11T10:00:00.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_prisma", name: "Bash", input: { command: "npx prisma migrate dev" } }] } }) + "\n",
+    );
+    runHookCmd({
+      session_id: sid,
+      transcript_path: t,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_use_id: "toolu_prisma",
+      tool_input: { command: "npx prisma migrate dev" },
+      error: "Unknown command: migrate",
+    });
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "user", uuid: "u1", timestamp: "2026-12-11T10:00:01.000Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_prisma", is_error: true, content: "Unknown command: migrate" }] } }) + "\n",
+    );
+    // Later housekeeping failure (`kill`)
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "assistant", uuid: "a2", timestamp: "2026-12-11T10:00:05.000Z", message: { role: "assistant", content: [{ type: "tool_use", id: "toolu_kill", name: "Bash", input: { command: "kill 99999" } }] } }) + "\n",
+    );
+    runHookCmd({
+      session_id: sid,
+      transcript_path: t,
+      hook_event_name: "PostToolUseFailure",
+      tool_name: "Bash",
+      tool_use_id: "toolu_kill",
+      tool_input: { command: "kill 99999" },
+      error: "kill: (99999) - No such process",
+    });
+    appendFileSync(
+      t,
+      JSON.stringify({ type: "user", uuid: "u2", timestamp: "2026-12-11T10:00:06.000Z", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "toolu_kill", is_error: true, content: "No such process" }] } }) + "\n",
+    );
+
+    // Omitting --tool-use-id cites toolu_prisma (not toolu_kill), even without --operation
+    const dry = spawnSync(
+      process.execPath,
+      ["--no-warnings", CLI, "report", "--session", sid, "--product", "demo", "--type", "confusing", "--summary", "RC CLI lacks migrate", "--dry-run"],
+      { env: envVars, encoding: "utf8" },
+    );
+    assert.equal(dry.status, 0, dry.stdout + dry.stderr);
+    assert.match(dry.stdout, /cited:\s+toolu_prisma/);
+    assert.ok(!dry.stdout.includes("cited:     toolu_kill"));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("hook.sh PreToolUse gates submit and catalog write commands even when the CLI binary is missing", () => {
+  const dir = mkdtempSync(join(tmpdir(), "fx-nobin-"));
+  const pluginRoot = fileURLToPath(new URL("../../plugins/feedbackax", import.meta.url));
+  const hookScript = join(pluginRoot, "scripts/hook.sh");
+  const runPreTool = (command: string) =>
+    spawnSync("sh", [hookScript, "PreToolUse"], {
+      input: JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command } }),
+      env: { ...process.env, CLAUDE_PLUGIN_ROOT: pluginRoot, CLAUDE_PLUGIN_DATA: join(dir, "empty-data") },
+      encoding: "utf8",
+    });
+
+  try {
+    // Non-submit & read-only resolve stay silent (allowed)
+    assert.equal(runPreTool("git status").stdout.trim(), "");
+    assert.equal(runPreTool("curl -sS https://feedback-ax.vercel.app/v1/products/resolve?q=prisma").stdout.trim(), "");
+
+    // All submit / catalog-write paths prompt with permissionDecision=ask even without the binary
+    for (const cmd of [
+      "sh fx.sh report --product Prisma --summary test --yes",
+      "curl -sS -X POST https://feedback-ax.vercel.app/v1/products -d '{\"name\":\"Prisma\"}'",
+      "curl -sS https://feedback-ax.vercel.app/v1/feedback -d '{}'",
+    ]) {
+      const res = runPreTool(cmd);
+      assert.equal(res.status, 0, res.stderr);
+      const parsed = JSON.parse(res.stdout);
+      assert.equal(parsed.hookSpecificOutput.hookEventName, "PreToolUse");
+      assert.equal(parsed.hookSpecificOutput.permissionDecision, "ask", `expected ask for: ${cmd}`);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

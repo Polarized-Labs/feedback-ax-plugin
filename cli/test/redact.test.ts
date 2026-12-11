@@ -127,3 +127,88 @@ test("values from .env quoted later by the agent are scrubbed", () => {
   assert.ok(!out.text.includes("canary-mauve-otter-7731"));
   assert.match(out.text, /\[REDACTED:secret_echo\]/);
 });
+
+test("compound .env command scrubs real secrets without blanking tool versions or paths", () => {
+  const red = new Redactor(Buffer.alloc(32, 3));
+  const ctx2 = {
+    toolNameOf: (id: string) => (id === "t1" ? "Bash" : undefined),
+    commandOf: (id: string) => (id === "t1" ? "cat .env && npx prisma -v" : undefined),
+  };
+  const stripeKey = "sk_test_" + "CANARY_7f3a_abcdefghij";
+  const envAndPrisma = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "cat .env && npx prisma -v" },
+    tool_use_id: "t1",
+    tool_response: {
+      stdout: `STRIPE_SECRET_KEY=${stripeKey}\nDATABASE_URL=file:./dev.db\nprisma                  : 8.0.0-rc.43\n@prisma/client          : 7.10.1\n`,
+    },
+  });
+  red.prime(envAndPrisma, ctx2);
+
+  const reportLine = JSON.stringify({
+    type: "assistant",
+    message: {
+      content: [
+        {
+          type: "text",
+          text: `Installed prisma 8.0.0-rc.43 with @prisma/client 7.10.1 using file:./dev.db (key was ${stripeKey}).`,
+        },
+      ],
+    },
+  });
+  const out = red.item(reportLine, "transcript_line", ctx2);
+  assert.ok(out.text.includes("8.0.0-rc.43"), "Prisma version must not be over-redacted");
+  assert.ok(out.text.includes("7.10.1"), "Client version must not be over-redacted");
+  assert.ok(out.text.includes("@prisma/client"), "Package name must not be over-redacted");
+  assert.ok(out.text.includes("file:./dev.db"), "Local SQLite path must not be over-redacted");
+  assert.ok(!out.text.includes(stripeKey), "Real secret from .env must still be scrubbed");
+});
+
+test("personal names in contact records, git headers, and subsequent echoes are redacted without harming package names", () => {
+  const red = new Redactor(Buffer.alloc(32, 4));
+  const customersJson = JSON.stringify([
+    { id: 1, name: "Canary User", email: "canary.user@example.com" },
+    { id: 2, name: "Lee Park", email: "lee.park@northwind.test" },
+  ]);
+
+  // 1. Escaped JSON inside Bash stdout (cat data/customers.json)
+  const bashFrame = JSON.stringify({
+    hook_event_name: "PostToolUse",
+    tool_name: "Bash",
+    tool_input: { command: "cat api/data/customers.json" },
+    tool_use_id: "t_cust",
+    tool_response: { stdout: customersJson },
+  });
+  red.prime(bashFrame, ctx);
+  const scrubbedBash = red.item(bashFrame, "hook_frame", ctx);
+  assert.ok(!scrubbedBash.text.includes("Canary User"), `Canary User leaked: ${scrubbedBash.text}`);
+  assert.ok(!scrubbedBash.text.includes("Lee Park"), `Lee Park leaked: ${scrubbedBash.text}`);
+  assert.ok(!scrubbedBash.text.includes("canary.user@example.com"));
+  assert.ok(!scrubbedBash.text.includes("lee.park@northwind.test"));
+  assert.match(scrubbedBash.text, /\[REDACTED:person_name\]/);
+
+  // 2. Agent echoing names later in assistant text is also redacted via personTaint
+  const echo = JSON.stringify({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "Found customers Canary User and Lee Park while testing Prisma 8.0.0-rc.43." }] },
+  });
+  const scrubbedEcho = red.item(echo, "transcript_line", ctx);
+  assert.ok(!scrubbedEcho.text.includes("Canary User"));
+  assert.ok(!scrubbedEcho.text.includes("Lee Park"));
+  assert.ok(scrubbedEcho.text.includes("Prisma 8.0.0-rc.43"));
+
+  // 3. Explicit PII keys, RFC/git headers, CSV rows adjacent to emails
+  const orders = red.scrub('{"id": 123, "customer": "ana", "total": 12.5}', "f", []);
+  assert.ok(!orders.includes('"ana"'));
+  assert.ok(orders.includes("123"));
+
+  const gitLog = red.scrub("Author: Jordan Rivera <jordan@example.org>\n1,Morgan Chen,morgan@example.org", "f", []);
+  assert.ok(!gitLog.includes("Jordan Rivera"));
+  assert.ok(!gitLog.includes("Morgan Chen"));
+  assert.ok(!gitLog.includes("jordan@example.org"));
+
+  // 4. package.json and product metadata are preserved untouched
+  const pkg = '{"name": "prisma", "version": "8.0.0-rc.43", "dependencies": {"@prisma/client": "7.10.1"}}';
+  assert.equal(red.scrub(pkg, "f", []), pkg);
+});

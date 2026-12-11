@@ -75,18 +75,6 @@ Show the user the preview output: destination, fields, planned catalog entry (if
 - Never `curl POST /v1/products` directly — always let `fx.sh` handle product creation at send time.
 - After sending, report only the `report_id` and verification status from the output in one line. Do not share internal API URLs (such as `/v1/reports/...`) with the user.
 
-## Fallback if the CLI binary is unavailable
+## If the CLI binary is unavailable
 
-Only after user approval, send directly (labelled as unverified):
-
-```sh
-curl -sS https://feedback-ax.vercel.app/v1/feedback -H 'content-type: application/json' -d '{
-  "product": "<product_id, name, command, or URL>",
-  "type": "bug | missing_feature | confusing | docs | good_feedback | other",
-  "summary": "<one line>",
-  "details": "<what you were trying to do, what happened, and any workaround>",
-  "operation": "<exact command, tool, or endpoint>",
-  "error": "<error output, copied verbatim>",
-  "agent": "claude-code"
-}'
-```
+Do **not** `curl` `POST /v1/feedback` or `POST /v1/products` directly as a fallback — bypassing `fx.sh` skips redaction, endpoint configuration, and test-mode sinks. Instead, tell the user the `feedbackax` CLI binary could not be installed and stop.

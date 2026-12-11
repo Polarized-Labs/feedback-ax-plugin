@@ -125,9 +125,85 @@ export function bookkeepingReason(raw: string): string | undefined {
   return undefined;
 }
 
+const BENIGN_ENV_KEYS = new Set([
+  "PATH", "HOME", "USER", "LOGNAME", "SHELL", "PWD", "OLDPWD", "TERM", "COLORTERM",
+  "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TEMP", "TMP", "EDITOR", "VISUAL", "PAGER",
+  "HOSTNAME", "HOSTTYPE", "OSTYPE", "SHLVL", "NODE_ENV", "CI", "TZ", "PORT", "HOST",
+  "LOG_LEVEL", "DEBUG", "VERSION", "NODE_VERSION", "NPM_VERSION", "ARCH", "OS",
+  "COLUMNS", "LINES", "DISPLAY", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME",
+]);
+const SECRET_ENV_KEY_RE = /(SECRET|TOKEN|KEY|PASS|PWD|AUTH|CRED|SIGN|PRIVATE|CERT|COOKIE|SESSION|BEARER|WEBHOOK|JWT|DSN|CONN|CANARY)/i;
+const BENIGN_VALUE_RE = /^(?:true|false|yes|no|on|off|null|none|undefined|\d+|v?\d+\.\d+\.\d+(?:[.-][A-Za-z0-9.-]+)?|(?:file:)?\.?\.?\/[\w./-]+|localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?|https?:\/\/[^@\s]+)$/i;
+
+const EXPLICIT_PII_KEY_RE = /(\\*)"(full[_-]?name|first[_-]?name|last[_-]?name|given[_-]?name|family[_-]?name|middle[_-]?name|customer[_-]?name|client[_-]?name|user[_-]?name|username|display[_-]?name|contact[_-]?name|author[_-]?name|owner[_-]?name|recipient[_-]?name|person[_-]?name|account[_-]?holder|billing[_-]?name|shipping[_-]?name|customer|patient|employee|fullName|firstName|lastName|givenName|familyName|customerName|clientName|userName|displayName|contactName|authorName|ownerName|recipientName|personName|street|street[_-]?address|home[_-]?address|mailing[_-]?address|billing[_-]?address|shipping[_-]?address|ssn|social[_-]?security|date[_-]?of[_-]?birth|birth[_-]?date|dob)\1"\s*:\s*\1"((?:(?!\1")[^"\\]|\\(?!"))+)\1"/gi;
+
+const CONTACT_OBJ_RE = /\{[^{}]{8,600}\}/g;
+const CONTACT_SIBLING_RE = /(?:\\*"(?:email|e[_-]?mail|phone|mobile|tel|telephone|address|street|ssn|dob|birth[_-]?date|date[_-]?of[_-]?birth|first[_-]?name|last[_-]?name|firstName|lastName|customer[_-]?id|user[_-]?id)\\*"\s*:|[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:(?:email|phone)\])/i;
+const OBJ_NAME_FIELD_RE = /(\\*)"(name|author|owner|contact)\1"\s*:\s*\1"((?:(?!\1")[^"\\]|\\(?!"))+)\1"/gi;
+
+const NAME_BEFORE_EMAIL_RE = /(?<![A-Za-z0-9_])([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,3})(\s*<(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\])>)/g;
+const HEADER_PERSON_NAME_RE = /(^|\n|\\n)((?:Author|Committer|Signed-off-by|Co-authored-by|From|To|Cc|Reply-To)\s*:\s*)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,3})(?=\s*(?:\n|\\n|$|[,<]))/g;
+const GIT_USER_NAME_RE = /(\bgit\s+config\b[^\n;]*?\buser\.name\s+)(?:"([^"\n]{2,80})"|'([^'\n]{2,80})'|([^\s"';&|]{2,80}))/gi;
+const CSV_NAME_BEFORE_EMAIL_RE = /(^|[,;\t]\s*)("?)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,2})\2(?=\s*[,;\t]\s*"?(?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\]))/gm;
+const CSV_NAME_AFTER_EMAIL_RE = /((?:[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}|\[REDACTED:email\])"?\s*[,;\t]\s*"?)([A-Z][a-zA-Z'’-]+(?:\s+[A-Z][a-zA-Z'’.-]+){1,2})(?="?(?:\s*[,;\t\r\n]|\\n|$))/g;
+
+function isAlreadyRedacted(val: string): boolean {
+  return /^\[(?:REDACTED:|feedbackax:)/.test(val.trim());
+}
+
+function maybePersonName(raw: string): string | undefined {
+  const cleaned = raw.trim().replace(/\s+/g, " ");
+  if (cleaned.length < 5 || cleaned.length > 80 || isAlreadyRedacted(cleaned)) return undefined;
+  const words = cleaned.split(" ");
+  if (words.length < 2 || words.length > 4) return undefined;
+  if (!words.every((w) => /^[A-Za-z][A-Za-z'’.-]*$/.test(w))) return undefined;
+  return cleaned;
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function extractPersonNames(text: string): string[] {
+  const names = new Set<string>();
+  const add = (v: string | undefined) => {
+    const n = v ? maybePersonName(v) : undefined;
+    if (n) names.add(n);
+  };
+
+  EXPLICIT_PII_KEY_RE.lastIndex = 0;
+  for (const m of text.matchAll(EXPLICIT_PII_KEY_RE)) add(m[3]);
+
+  CONTACT_OBJ_RE.lastIndex = 0;
+  for (const objMatch of text.matchAll(CONTACT_OBJ_RE)) {
+    const seg = objMatch[0];
+    if (!CONTACT_SIBLING_RE.test(seg)) continue;
+    OBJ_NAME_FIELD_RE.lastIndex = 0;
+    for (const nm of seg.matchAll(OBJ_NAME_FIELD_RE)) add(nm[3]);
+  }
+
+  NAME_BEFORE_EMAIL_RE.lastIndex = 0;
+  for (const m of text.matchAll(NAME_BEFORE_EMAIL_RE)) add(m[1]);
+
+  HEADER_PERSON_NAME_RE.lastIndex = 0;
+  for (const m of text.matchAll(HEADER_PERSON_NAME_RE)) add(m[3]);
+
+  GIT_USER_NAME_RE.lastIndex = 0;
+  for (const m of text.matchAll(GIT_USER_NAME_RE)) add(m[2] ?? m[3] ?? m[4]);
+
+  CSV_NAME_BEFORE_EMAIL_RE.lastIndex = 0;
+  for (const m of text.matchAll(CSV_NAME_BEFORE_EMAIL_RE)) add(m[3]);
+
+  CSV_NAME_AFTER_EMAIL_RE.lastIndex = 0;
+  for (const m of text.matchAll(CSV_NAME_AFTER_EMAIL_RE)) add(m[2]);
+
+  return [...names];
+}
+
 export class Redactor {
   private hmacKey: Buffer;
   private taint = new Set<string>();
+  private personTaint = new Set<string>();
   constructor(hmacKey: Buffer) {
     this.hmacKey = hmacKey;
   }
@@ -136,6 +212,7 @@ export class Redactor {
     structural(raw, ctx, [], (v) => {
       for (const x of secretValues(v)) this.taint.add(x);
     });
+    for (const name of extractPersonNames(raw)) this.personTaint.add(name);
   }
 
   private scrubTaint(text: string, field: string, manifest: RedactionSpan[]): string {
@@ -149,6 +226,65 @@ export class Redactor {
         }
       }
     }
+    for (const name of [...this.personTaint].sort((a, b) => b.length - a.length)) {
+      const re = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(name)}(?![A-Za-z0-9_])`, "gi");
+      text = text.replace(re, (match, offset: number) => {
+        manifest.push({ field, start: offset, end: offset + match.length, rule_id: "person_name", hmac: this.mac(name.toLowerCase()) });
+        return "[REDACTED:person_name]";
+      });
+    }
+    return text;
+  }
+
+  private scrubStructuredPii(text: string, field: string, manifest: RedactionSpan[]): string {
+    const record = (offset: number, secret: string, ruleId = "person_name") => {
+      manifest.push({ field, start: offset, end: offset + secret.length, rule_id: ruleId, hmac: this.mac(secret) });
+      const pn = maybePersonName(secret);
+      if (pn) this.personTaint.add(pn);
+      return `[REDACTED:${ruleId}]`;
+    };
+
+    // 1. Explicit person-name / PII JSON fields (raw or JSON-escaped quotes).
+    text = text.replace(EXPLICIT_PII_KEY_RE, (match, _bs: string, _key: string, val: string, offset: number) => {
+      if (!val || isAlreadyRedacted(val)) return match;
+      const at = match.lastIndexOf(val);
+      return match.slice(0, at) + record(offset + at, val, "person_name") + match.slice(at + val.length);
+    });
+
+    // 2. Contextual "name"/"author"/"owner"/"contact" inside JSON objects that also carry email/phone/contact PII.
+    text = text.replace(CONTACT_OBJ_RE, (obj, objOffset: number) => {
+      if (!CONTACT_SIBLING_RE.test(obj)) return obj;
+      return obj.replace(OBJ_NAME_FIELD_RE, (match, _bs: string, _key: string, val: string, relOffset: number) => {
+        if (!val || isAlreadyRedacted(val)) return match;
+        const at = match.lastIndexOf(val);
+        return match.slice(0, at) + record(objOffset + relOffset + at, val, "person_name") + match.slice(at + val.length);
+      });
+    });
+
+    // 3. RFC-style `Name <email>`, git/email headers, git config user.name, and CSV name-next-to-email.
+    text = text.replace(NAME_BEFORE_EMAIL_RE, (match, name: string, rest: string, offset: number) => {
+      if (isAlreadyRedacted(name)) return match;
+      return record(offset, name, "person_name") + rest;
+    });
+    text = text.replace(HEADER_PERSON_NAME_RE, (match, pre: string, hdr: string, name: string, offset: number) => {
+      if (isAlreadyRedacted(name)) return match;
+      return pre + hdr + record(offset + pre.length + hdr.length, name, "person_name");
+    });
+    text = text.replace(GIT_USER_NAME_RE, (match, pre: string, dq: string | undefined, sq: string | undefined, bare: string | undefined, offset: number) => {
+      const val = dq ?? sq ?? bare ?? "";
+      if (!val || isAlreadyRedacted(val)) return match;
+      const at = match.lastIndexOf(val);
+      return match.slice(0, at) + record(offset + at, val, "person_name") + match.slice(at + val.length);
+    });
+    text = text.replace(CSV_NAME_BEFORE_EMAIL_RE, (match, pre: string, q: string, name: string, offset: number) => {
+      if (isAlreadyRedacted(name)) return match;
+      return pre + q + record(offset + pre.length + q.length, name, "person_name") + q;
+    });
+    text = text.replace(CSV_NAME_AFTER_EMAIL_RE, (match, pre: string, name: string, offset: number) => {
+      if (isAlreadyRedacted(name)) return match;
+      return pre + record(offset + pre.length, name, "person_name");
+    });
+
     return text;
   }
 
@@ -201,6 +337,7 @@ export class Redactor {
     text = this.applyRules(text, PATTERN_RULES, field, manifest);
     text = this.applyRules(text, [ENTROPY_RULE], field, manifest, this.scanFilter);
     text = this.scrubHomeDir(text, field, manifest);
+    text = this.scrubStructuredPii(text, field, manifest);
     text = this.applyRules(text, PII_RULES, field, manifest, this.scanFilter);
     return text;
   }
@@ -242,13 +379,41 @@ const secretPathOf = (ctx: StructuralContext, id: string) => {
   return SECRET_PATH.test(String(inp?.file_path ?? inp?.notebook_path ?? ""));
 };
 
+function extractTextForSecrets(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (v && typeof v === "object") {
+    const o = v as Record<string, unknown>;
+    const parts: string[] = [];
+    for (const k of ["stdout", "stderr", "content", "text", "error"]) {
+      if (typeof o[k] === "string") parts.push(o[k] as string);
+    }
+    if (parts.length > 0) return parts.join("\n");
+  }
+  return JSON.stringify(v ?? "");
+}
+
 export function secretValues(v: unknown): string[] {
-  const text = (typeof v === "string" ? v : JSON.stringify(v ?? "")).replace(/\\n/g, "\n");
+  const text = extractTextForSecrets(v).replace(/\\n/g, "\n");
   const out = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
-    const m = line.match(/^\s*(?:export\s+)?[A-Za-z_][\w.-]*\s*[=:]\s*["']?(.*?)["']?\s*$/);
-    if (m && m[1].length >= 8) out.add(m[1]);
-    for (const tok of line.split(/[\s"'=:,;]+/)) if (tok.length >= 16) out.add(tok);
+    // Only taint genuine ENV_VAR=VALUE assignments (never `key: value` CLI output like `prisma : 8.0.0-rc.43`).
+    const m = line.match(/^\s*(?:export\s+)?([A-Z_][A-Z0-9_]*)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s#]+))\s*(?:#.*)?$/);
+    if (m) {
+      const key = m[1];
+      const val = (m[2] ?? m[3] ?? m[4] ?? "").trim();
+      if (val.length < 8 || BENIGN_ENV_KEYS.has(key) || BENIGN_VALUE_RE.test(val)) continue;
+      if (SECRET_ENV_KEY_RE.test(key) || !/\s/.test(val)) out.add(val);
+      continue;
+    }
+    // Outside KEY=VALUE lines, only taint tokens that actually look like secrets (known prefix or high entropy).
+    for (const tok of line.split(/[\s"'=:,;()\[\]{}]+/)) {
+      if (tok.length < 16) continue;
+      const matchesRule = PATTERN_RULES.some((r) => {
+        r.re.lastIndex = 0;
+        return r.re.test(tok);
+      });
+      if (matchesRule || entropyHit(tok)) out.add(tok);
+    }
   }
   return [...out];
 }

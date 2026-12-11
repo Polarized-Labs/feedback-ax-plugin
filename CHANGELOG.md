@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.5
+
+- Added structured personal-name and PII redaction (contact/customer JSON objects with email/phone siblings in both raw and JSON-escaped stdout, explicit PII fields like `customer`/`first_name`/`fullName`, RFC/git `Author:` headers, CSV rows next to emails, and cross-turn `personTaint` echo scrubbing) without affecting package/product names.
+- Fixed `.env` over-redaction in `secretValues()` so compound commands like `cat .env && npx prisma -v` still taint and scrub real secrets without blanking tool versions, package names, or credential-free paths.
+- Improved default evidence anchor selection when `--tool-use-id` is omitted: matches `--operation`, `--error`, and `--product` first, and skips housekeeping failures (`kill`, `pkill`, `rm`, etc.) instead of blindly citing the last failed command.
+- Made `hook.sh` `PreToolUse` fail-closed with a `permissionDecision: "ask"` prompt on submit and catalog-write commands even when the CLI binary has not been downloaded yet, and removed the raw `curl` fallback from `SKILL.md`.
+
 ## 0.1.4
 
 - Closed the ungated `POST /v1/products` path: added `feedbackax resolve <query>` and `--product-url` / `--product-name` / `--product-identifier` on `report`, deferring product creation into `submitBundle()` at send time (gated by `PreToolUse`, honoring `FEEDBACKAX_SINK=file` and `FEEDBACKAX_ENDPOINT`), and gated direct `curl`/`wget` calls to `/v1/products` in `PreToolUse`.

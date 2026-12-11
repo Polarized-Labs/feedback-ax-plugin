@@ -12,21 +12,40 @@ BIN="$DATA/bin/$VERSION/feedbackax$FX_EXT"
 # PreToolUse runs on every Bash call; skip the binary unless the command submits a report.
 if [ "$EVENT" = "PreToolUse" ]; then
   INPUT=$(cat)
+  IS_SUBMIT=0
   case "$INPUT" in
     *feedbackax*|*fx.sh*)
       case "$INPUT" in
-        *--yes*|*--send*) ;;
-        *) exit 0 ;;
+        *--yes*|*--send*) IS_SUBMIT=1 ;;
       esac
       ;;
-    */v1/feedback*|*/v1/products*)
-      ;;
-    *) exit 0 ;;
   esac
+  case "$INPUT" in
+    */v1/feedback*) IS_SUBMIT=1 ;;
+    */v1/products*)
+      case "$INPUT" in
+        */v1/products/resolve*) ;;
+        *) IS_SUBMIT=1 ;;
+      esac
+      ;;
+  esac
+  if [ "$IS_SUBMIT" -eq 0 ]; then
+    case "$INPUT" in
+      */v1/products/resolve*)
+        if [ -n "$VERSION" ] && [ -x "$BIN" ]; then
+          printf '%s' "$INPUT" | "$BIN" hook PreToolUse || true
+        fi
+        exit 0
+        ;;
+      *) exit 0 ;;
+    esac
+  fi
   if [ -n "$VERSION" ] && [ -x "$BIN" ]; then
     printf '%s' "$INPUT" | "$BIN" hook PreToolUse || true
     exit 0
   fi
+  # Binary not yet installed: still gate submission/write commands behind a permission prompt.
+  printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"ask","permissionDecisionReason":"feedback.ax will send this report or catalog entry (CLI binary not yet installed). Review before approving."}}'
   mkdir -p "$DATA" 2>/dev/null || exit 0
   nohup sh "$ROOT/scripts/install-binary.sh" "$VERSION" </dev/null >>"$DATA/install.log" 2>&1 &
   exit 0

@@ -16,7 +16,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const PLUGIN_VERSION = "0.1.4";
+export const PLUGIN_VERSION = "0.1.5";
 
 const MAX_HOOK_LOG_BYTES = 2 * 1024 * 1024;
 const SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;

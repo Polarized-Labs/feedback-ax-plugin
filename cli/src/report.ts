@@ -3,8 +3,9 @@ import { createInterface } from "node:readline/promises";
 import { join } from "node:path";
 import { checkHashes, checkToolCalls } from "../core/evidence.ts";
 import { jcs } from "../core/jcs.ts";
-import { indexTranscript, safeParse, type HookEvent } from "../core/pairing.ts";
+import { indexTranscript, normWs, safeParse, type HookEvent } from "../core/pairing.ts";
 import type { Commit, Evidence, EvidenceItem, EvidenceScope } from "../core/types.ts";
+import { commandVerb } from "./hook.ts";
 import { hmacKey } from "./keys.ts";
 import { readChain, readCommits, readFrames, type Frame } from "./logs.ts";
 import { ensureDir, home, loadConfig, validateEndpointUrl, writeAtomic } from "./paths.ts";
@@ -224,6 +225,119 @@ export function stripKnownSeqs(evidence: Evidence, knownSeqs: Iterable<number>):
   };
 }
 
+const HOUSEKEEPING_CMDS = new Set([
+  "kill", "pkill", "killall", "rm", "rmdir", "cd", "ls", "pwd", "cat", "head",
+  "tail", "echo", "printf", "mkdir", "touch", "cp", "mv", "true", "false",
+  "sleep", "test", "[", "which", "ps", "lsof", "ss", "netstat", "fuser",
+]);
+const PRODUCT_STOP_WORDS = new Set(["cli", "sdk", "api", "app", "tool", "the", "and", "for", "with"]);
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function selectDefaultAnchors(
+  hooks: { fr: Frame; h: HookEvent & { prompt_id?: string } }[],
+  o: ReportOptions,
+  createProduct?: CreateProductSpec,
+): string[] {
+  const candidates = hooks.filter(
+    ({ h }) => TOOL_EVENTS.has(h.hook_event_name ?? "") && Boolean(h.tool_use_id) && !isOwn(h),
+  );
+  if (candidates.length === 0) return [];
+
+  const fails = candidates.filter(({ h }) => h.hook_event_name === "PostToolUseFailure");
+  if (o.lastFailures !== undefined) {
+    return fails.slice(-Math.max(1, o.lastFailures)).map(({ h }) => h.tool_use_id!);
+  }
+
+  const cmdOf = (h: HookEvent) => (typeof (h.tool_input as any)?.command === "string" ? ((h.tool_input as any).command as string) : "");
+  const binOf = (h: HookEvent) => {
+    const cmd = cmdOf(h);
+    if (!cmd) return (h.tool_name ?? "").toLowerCase();
+    const verb = commandVerb(cmd, typeof h.error === "string" ? h.error : undefined);
+    const parts = verb.split(/\s+/);
+    return (parts[0] === "npx" || parts[0] === "bunx" || parts[0] === "uvx" || parts[0] === "pnpx" ? parts[1] ?? parts[0] : parts[0]).toLowerCase();
+  };
+  const isHousekeeping = (h: HookEvent) => h.tool_name === "Bash" && HOUSEKEEPING_CMDS.has(binOf(h));
+  const pickLatest = (list: typeof candidates): string[] => {
+    if (list.length === 0) return [];
+    const failedMatches = list.filter(({ h }) => h.hook_event_name === "PostToolUseFailure");
+    const chosen = failedMatches.length > 0 ? failedMatches[failedMatches.length - 1] : list[list.length - 1];
+    return [chosen.h.tool_use_id!];
+  };
+
+  // Priority 1: match --operation explicitly (exact substring first, then command/tool verb).
+  const op = normWs(o.fields.operation ?? "");
+  if (op.length >= 2) {
+    const opLower = op.toLowerCase();
+    const exact = candidates.filter(({ h }) => {
+      const c = normWs(cmdOf(h)).toLowerCase();
+      if (c.length >= 3 && (c.includes(opLower) || opLower.includes(c))) return true;
+      return (h.tool_name ?? "").toLowerCase() === opLower;
+    });
+    if (exact.length > 0) return pickLatest(exact);
+
+    const opVerb = commandVerb(op);
+    const opTokens = opVerb
+      .toLowerCase()
+      .split(/\s+/)
+      .filter((t) => t.length >= 2 && !HOUSEKEEPING_CMDS.has(t) && !["npx", "bunx", "uvx", "pnpx", "npm", "pnpm", "yarn"].includes(t));
+    if (opTokens.length > 0) {
+      const verbMatches = candidates.filter(({ h }) => {
+        if (isHousekeeping(h)) return false;
+        const hay = `${cmdOf(h)} ${h.tool_name ?? ""}`.toLowerCase();
+        return opTokens.some((tok) => new RegExp(`(?:^|[\\s/'":._-])${escapeRegExp(tok)}(?:$|[\\s/'":._-])`).test(hay));
+      });
+      if (verbMatches.length > 0) return pickLatest(verbMatches);
+    }
+  }
+
+  // Priority 2: match --error snippet or --product / product identifiers.
+  const errLine = normWs((o.fields.error ?? "").split("\n").find((l) => l.trim().length >= 8) ?? "");
+  if (errLine.length >= 8) {
+    const snippet = errLine.slice(0, 80).toLowerCase();
+    const errMatches = candidates.filter(({ h }) => {
+      if (isHousekeeping(h)) return false;
+      const errText = normWs(typeof h.error === "string" ? h.error : JSON.stringify(h.tool_response ?? "")).toLowerCase();
+      return errText.includes(snippet);
+    });
+    if (errMatches.length > 0) return pickLatest(errMatches);
+  }
+
+  const productRaw = [
+    o.fields.product && !/^prd_[a-z0-9]+$/i.test(o.fields.product.trim()) ? o.fields.product : "",
+    createProduct?.name ?? "",
+    ...(createProduct?.identifiers ?? []),
+  ]
+    .join(" ")
+    .toLowerCase();
+  const productTokens = [...new Set(productRaw.split(/[\s/@:_()\[\]{}'"]+/).filter((t) => t.length >= 2 && !PRODUCT_STOP_WORDS.has(t) && !HOUSEKEEPING_CMDS.has(t)))];
+  if (productTokens.length > 0) {
+    const prodMatches = candidates.filter(({ h }) => {
+      if (isHousekeeping(h)) return false;
+      const hay = `${cmdOf(h)} ${h.tool_name ?? ""}`.toLowerCase();
+      return productTokens.some((tok) => new RegExp(`(?:^|[\\s/'":._-])${escapeRegExp(tok)}(?:$|[\\s/'":._-])`).test(hay));
+    });
+    if (prodMatches.length > 0) return pickLatest(prodMatches);
+  }
+
+  // Priority 3: latest non-housekeeping failure (never let `kill $PID` shadow the real tool failure).
+  if (fails.length > 0) {
+    const realFails = fails.filter(({ h }) => !isHousekeeping(h));
+    const chosen = realFails.length > 0 ? realFails[realFails.length - 1] : fails[fails.length - 1];
+    return [chosen.h.tool_use_id!];
+  }
+
+  // Priority 4: silent-friction fallback to latest non-housekeeping Bash/MCP PostToolUse call.
+  const uses = candidates.filter(({ h }) => h.hook_event_name === "PostToolUse");
+  const external = uses.filter(
+    ({ h }) => (h.tool_name === "Bash" && !isHousekeeping(h)) || (typeof h.tool_name === "string" && h.tool_name.startsWith("mcp__")),
+  );
+  const pool = external.length > 0 ? external : uses;
+  return pool.length > 0 ? [pool[pool.length - 1].h.tool_use_id!] : [];
+}
+
 export function buildBundle(o: ReportOptions): Bundle {
   const productVal = o.fields.product?.trim() || o.createProduct?.name?.trim() || "";
   const createProduct = normalizeCreateProduct(o.createProduct, productVal);
@@ -266,15 +380,7 @@ export function buildBundle(o: ReportOptions): Bundle {
 
   let anchors = [...o.toolUseIds];
   if (anchors.length === 0) {
-    const fails = hooks.filter(({ h }) => h.hook_event_name === "PostToolUseFailure" && h.tool_use_id && !isOwn(h));
-    anchors = fails.slice(-(o.lastFailures ?? 1)).map(({ h }) => h.tool_use_id!);
-  }
-  if (anchors.length === 0 && o.lastFailures === undefined) {
-    // Silent-friction fallback: anchor on the most recent non-own PostToolUse call (preferring Bash or MCP).
-    const uses = hooks.filter(({ h }) => h.hook_event_name === "PostToolUse" && h.tool_use_id && !isOwn(h));
-    const external = uses.filter(({ h }) => h.tool_name === "Bash" || (typeof h.tool_name === "string" && h.tool_name.startsWith("mcp__")));
-    const pool = external.length > 0 ? external : uses;
-    if (pool.length > 0) anchors = [pool[pool.length - 1].h.tool_use_id!];
+    anchors = selectDefaultAnchors(hooks, o, createProduct);
   }
   anchors = [...new Set(anchors)];
   if (anchors.length === 0) throw new Error("no anchors: pass --tool-use-id, or there are no recorded tool calls in this session");
