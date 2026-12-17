@@ -63,7 +63,14 @@ jobs:
             target: bun-linux-arm64-musl
             os: ubuntu-24.04-arm
             smoke: "true"
+          - asset: feedbackax-windows-x64.exe
+            target: bun-windows-x64
+            os: windows-2025
+            smoke: ./dist/feedbackax-windows-x64.exe
     runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2

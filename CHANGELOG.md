@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Added a `windows-x64` release target (`feedbackax-windows-x64.exe`) so Git Bash users on Windows get a binary from `install-binary.sh`; previously `platform.sh` requested it but the release never published it.
+
 ## 0.1.6
 
 - Added `file_body` echo tainting (`Read`/`Write`/`Edit`/`MultiEdit`/`NotebookEdit` and Bash file-write heredocs) so file contents later printed by a script or quoted in output are redacted as `[REDACTED:file_content]` without harming CLI error messages or package versions.
