@@ -1,40 +1,33 @@
-# feedbackax plugin for Claude Code
+# feedback.ax for Claude Code
 
-Records Claude Code tool calls and transcript lines locally as a session runs, streams signed SHA-256 hashes (no content) to feedback.ax, and lets you approve and send redacted evidence when reporting a third-party product bug.
+Official Claude Code plugin for [feedback.ax](https://feedback.ax). Report third-party CLI, SDK, API, and MCP server issues with redacted, verifiable context, always reviewed and approved by you before sending.
 
 ## Install
 
+```text
+/plugin marketplace add Polarized-Labs/feedback-ax-plugin
+/plugin install feedbackax@feedback-ax
 ```
-/plugin install feedbackax --marketplace Polarized-Labs/feedback-ax-plugin
-```
 
-## What this plugin runs
+## Privacy and approval
 
-| Hook | Trigger | Behaviour |
-| --- | --- | --- |
-| `SessionStart` | Session starts | Adds the downloaded CLI directory to `PATH` via `CLAUDE_ENV_FILE` and ensures a local Ed25519 device key exists. |
-| `PreToolUse` | Before `Bash` calls | Exits immediately (`0`) for all normal commands. Only intercepts `feedbackax` / `fx.sh` submit commands (`--yes` or `--send`) and returns `permissionDecision: "ask"` so Claude Code prompts you before sending. |
-| `PostToolUse` | After a tool call succeeds | Appends new transcript lines and the hook frame to local SHA-256 chains, signs the heads, and queues a hash-only commit. |
-| `PostToolUseFailure` | After a tool call fails | Same as `PostToolUse`, plus records the failure locally. Does not interrupt mid-task. |
-| `SubagentStop` | Subagent finishes | Sweeps subagent transcript lines and chains the event. |
-| `Stop` | Claude finishes a turn | Sweeps remaining lines. At most once every 24 hours, if recent sessions recorded tool failures and `submit_mode` is not `never`, adds a short note so Claude can ask if you want to report a tool issue. |
-| `SessionEnd` | Session exits | Final local sweep, sign, and queue. No network wait. |
+- **Nothing sensitive leaves during sessions:** No prompts, file contents, or command outputs are transmitted while you work. Lightweight verification metadata is recorded in the background when `commitments_enabled` is `true` (and can be disabled at any time).
+- **Local redaction:** Before a draft is previewed, secrets, credentials, file contents, and personal data are scrubbed locally.
+- **Explicit confirmation:** Every report shows a local preview and requires your confirmation before sending. You can also submit without session evidence.
+- **Verified binary downloads:** On first use, the plugin downloads the platform CLI executable from [GitHub Releases](https://github.com/Polarized-Labs/feedback-ax-plugin/releases) and verifies its SHA-256 checksum before installing.
 
-All hooks are fail-open and exit `0`.
+## Commands
 
-## What leaves your machine
+- `/feedbackax:report` - Draft, review, and submit a report.
+- `/feedbackax:status` - Inspect plugin status and configuration.
 
-1. **During sessions (when `commitments_enabled` is `true`):** signed commits (~300 bytes each) containing SHA-256 hashes, sequence numbers, hook event names, tool names/IDs, timestamps, and an Ed25519 signature. No prompts, file contents, command outputs, or transcript text are sent.
-2. **When you approve a report:** the report fields you reviewed plus the redacted session record (file bodies, denylisted commands like `.env`/`printenv`, secrets, PII, and Claude Code bookkeeping lines such as `session-owner` and `prompt_snapshot` are scrubbed or replaced with hashes only).
-3. **First-use binary download:** `scripts/install-binary.sh` downloads the platform CLI executable and `SHA256SUMS` from [GitHub Releases](https://github.com/Polarized-Labs/feedback-ax-plugin/releases), verifies the SHA-256 checksum, and installs it under `${CLAUDE_PLUGIN_DATA}/bin/<version>/`.
+## Configuration
 
-## Opt-outs and settings
+Configure at install time (`--config key=value`) or via `/plugin`:
 
-Configure at install time with `--config key=value` or via `/plugin`:
-
-- `commitments_enabled=false` — stops sending live hash commitments during sessions.
-- `submit_mode=never` — disables daily feedback reminders and report offers.
-- `endpoint=https://...` — override the API URL (default `https://feedback-ax.vercel.app`).
+- `commitments_enabled=false` - Disable background verification metadata during sessions.
+- `submit_mode=never` - Disable feedback offers and reminders.
+- `endpoint=https://...` - Override the API URL (default `https://feedback.ax`).
 
 ## Uninstall
 
@@ -43,6 +36,6 @@ claude plugin uninstall feedbackax@feedback-ax
 claude plugin marketplace remove feedback-ax
 ```
 
-`claude plugin uninstall` deletes the plugin's data directory (cached binary, device key, and local session logs); pass `--keep-data` to keep it. To also remove Claude Code's cached copy of the plugin folder, delete `~/.claude/plugins/cache/feedback-ax/`.
+`claude plugin uninstall` removes the plugin and its local data directory (pass `--keep-data` to retain local state). To clear Claude Code's local plugin cache as well, remove `~/.claude/plugins/cache/feedback-ax/`.
 
-Privacy policy: https://feedback.ax/privacy
+Privacy policy: https://docs.feedback.ax/privacy

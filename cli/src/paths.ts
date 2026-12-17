@@ -16,7 +16,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const PLUGIN_VERSION = "0.1.6";
+export const PLUGIN_VERSION = "0.1.7";
 
 const MAX_HOOK_LOG_BYTES = 2 * 1024 * 1024;
 const SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -148,9 +148,9 @@ export function loadConfig(): Config {
     process.env.FEEDBACKAX_ENDPOINT ||
     process.env.CLAUDE_PLUGIN_OPTION_ENDPOINT ||
     c.endpoint ||
-    "https://feedback-ax.vercel.app";
+    "https://feedback.ax";
   const checked = validateEndpointUrl(rawEndpoint);
-  const endpoint = checked.ok ? checked.url : "https://feedback-ax.vercel.app";
+  const endpoint = checked.ok ? checked.url : "https://feedback.ax";
 
   return {
     endpoint,

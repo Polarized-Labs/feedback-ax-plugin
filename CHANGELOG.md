@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 0.1.7
 
 - Added a `windows-x64` release target (`feedbackax-windows-x64.exe`) so Git Bash users on Windows get a binary from `install-binary.sh`; previously `platform.sh` requested it but the release never published it.
+- Switched default API endpoint from `https://feedback-ax.vercel.app` to `https://feedback.ax` and privacy policy links to `https://docs.feedback.ax/privacy`.
+- Cleaned up README, plugin manifest, `SECURITY.md`, install guide, and CLI `--help` copy.
 
 ## 0.1.6
 

@@ -2,11 +2,11 @@
 
 ## Reporting a vulnerability
 
-Please do not open a public GitHub issue for security vulnerabilities. Report them privately through GitHub Security Advisories on this repository or by contacting `security@feedback.ax`.
+Do not open a public GitHub issue for security vulnerabilities. Report them privately through GitHub Security Advisories on this repository.
 
-## Privacy model
+## Privacy and verification model
 
-- During a session, the plugin streams only signed SHA-256 hashes of hook events and transcript lines (and can be disabled completely via `commitments_enabled: false`).
-- Session text never leaves your machine unless you explicitly approve a report, and even then all file bodies, secret-reading commands, high-entropy tokens, credentials, and PII are scrubbed before previewing.
-- Every report submission is gated by a `PreToolUse` hook requiring confirmation.
-- Prebuilt binaries are verified against `SHA256SUMS` on install and published with GitHub build provenance attestations.
+- During sessions, no prompts, source files, or tool outputs leave your machine. Background verification metadata can be disabled completely with `commitments_enabled: false`.
+- Session context never leaves your machine unless you explicitly approve a report. Secrets, tokens, credentials, file contents, and personal data are redacted locally before previewing.
+- Every report submission requires explicit confirmation.
+- Prebuilt CLI binaries are verified against `SHA256SUMS` on install and published with GitHub build provenance attestations.

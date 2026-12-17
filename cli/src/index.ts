@@ -17,19 +17,25 @@ const lazy = {
   telemetry: () => import("./telemetry.ts"),
 };
 
-const USAGE = `feedbackax ${PLUGIN_VERSION}
-  install  [--endpoint URL] [--upload hash|none]   create device key and register it
-  hook <Event>                                    run by Claude Code on each hook event
-  resolve  <query>                                look up a product_id in the catalog
-  failures [--hours N] [--session ID] [--all] [--json]  list recent tool failures across sessions
-  report   --product P --type T --summary S [--product-url URL] [--product-name N]
-           [--product-identifier ID]... [--tool-use-id ID]... [--last-failures N]
-           [--scope call|turn|session] [--operation O] [--error E] [--details D]
-           [--agent A] [--session ID] [--no-evidence] [--dry-run | --yes] [--full]
-  report   --send <bundle.json>                   send a previously saved draft bundle
+const USAGE = `feedbackax ${PLUGIN_VERSION} - Official CLI for feedback.ax
+
+Usage:
+  feedbackax <command> [options]
+
+Commands:
+  status   [--json]                               Show plugin status, endpoint, and recent sessions
+  report   --product P --type T --summary S       Draft, preview, and submit a product report
+           [--product-url URL] [--product-name N] [--product-identifier ID]...
+           [--tool-use-id ID]... [--last-failures N] [--scope call|turn|session]
+           [--operation O] [--error E] [--details D] [--agent A] [--session ID]
+           [--no-evidence] [--dry-run | --yes] [--full]
+  report   --send <bundle.json>                   Submit a saved draft report
+  resolve  <query>                                Look up a product in the catalog
+  failures [--hours N] [--session ID] [--all] [--json]
+                                                  List recent recorded tool failures
   verify   [--session ID] [--bundle FILE] [--json] [--no-sweep]
-  status   [--json]
-  selftest-crypto                                 verify Ed25519 and SHA-256 primitives`;
+                                                  Verify local session integrity
+  install  [--endpoint URL] [--upload hash|none]  Initialize local device configuration`;
 
 async function sessionArg(v: string | undefined, toolUseIds: string[] = []): Promise<string> {
   const mod = await lazy.session();
