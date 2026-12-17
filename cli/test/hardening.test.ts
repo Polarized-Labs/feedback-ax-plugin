@@ -17,15 +17,15 @@ test("isSubmitCommand catches quoted flags, multi-line commands, and direct curl
   assert.equal(isSubmitCommand('feedbackax report "--send" /tmp/draft.json'), true);
   assert.equal(isSubmitCommand("feedbackax report '--yes' --product foo"), true);
   assert.equal(isSubmitCommand("sh fx.sh report \\\n  --product foo \\\n  --summary bar \\\n  --yes"), true);
-  assert.equal(isSubmitCommand("curl -sS https://feedback-ax.vercel.app/v1/feedback -d '{}'"), true);
+  assert.equal(isSubmitCommand("curl -sS https://feedback.ax/v1/feedback -d '{}'"), true);
   assert.equal(isSubmitCommand("wget --post-data='{}' https://feedback.ax/v1/feedback"), true);
-  assert.equal(isSubmitCommand("curl -sS -X POST https://feedback-ax.vercel.app/v1/products -d '{\"name\":\"Prisma\"}'"), true);
-  assert.equal(isSubmitCommand("curl -sS https://feedback-ax.vercel.app/v1/products \\\n  -H 'content-type: application/json' \\\n  -d '{}'"), true);
+  assert.equal(isSubmitCommand("curl -sS -X POST https://feedback.ax/v1/products -d '{\"name\":\"Prisma\"}'"), true);
+  assert.equal(isSubmitCommand("curl -sS https://feedback.ax/v1/products \\\n  -H 'content-type: application/json' \\\n  -d '{}'"), true);
 
   // Non-submit commands must remain unaffected
   assert.equal(isSubmitCommand("sh fx.sh report --dry-run --product foo --summary bar"), false);
   assert.equal(isSubmitCommand("sh fx.sh resolve prisma"), false);
-  assert.equal(isSubmitCommand("curl -sS https://feedback-ax.vercel.app/v1/products/resolve?q=foo"), false);
+  assert.equal(isSubmitCommand("curl -sS https://feedback.ax/v1/products/resolve?q=foo"), false);
   assert.equal(isSubmitCommand("git status"), false);
 });
 
@@ -414,13 +414,13 @@ test("hook.sh PreToolUse gates submit and catalog write commands even when the C
   try {
     // Non-submit & read-only resolve stay silent (allowed)
     assert.equal(runPreTool("git status").stdout.trim(), "");
-    assert.equal(runPreTool("curl -sS https://feedback-ax.vercel.app/v1/products/resolve?q=prisma").stdout.trim(), "");
+    assert.equal(runPreTool("curl -sS https://feedback.ax/v1/products/resolve?q=prisma").stdout.trim(), "");
 
     // All submit / catalog-write paths prompt with permissionDecision=ask even without the binary
     for (const cmd of [
       "sh fx.sh report --product Prisma --summary test --yes",
-      "curl -sS -X POST https://feedback-ax.vercel.app/v1/products -d '{\"name\":\"Prisma\"}'",
-      "curl -sS https://feedback-ax.vercel.app/v1/feedback -d '{}'",
+      "curl -sS -X POST https://feedback.ax/v1/products -d '{\"name\":\"Prisma\"}'",
+      "curl -sS https://feedback.ax/v1/feedback -d '{}'",
     ]) {
       const res = runPreTool(cmd);
       assert.equal(res.status, 0, res.stderr);

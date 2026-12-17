@@ -1,8 +1,8 @@
-# feedback.ax plugin for Claude Code
+# feedback.ax for Claude Code
 
-Official Claude Code plugin and CLI for [feedback.ax](https://feedback.ax).
+Official Claude Code plugin for [feedback.ax](https://feedback.ax).
 
-Records cryptographic SHA-256 hash chains of Claude Code tool calls locally as you work, so when a third-party CLI, SDK, API, or MCP server breaks, you can review and submit verified, redacted product feedback to its maintainers.
+Capture and report bugs, confusing errors, and friction in third-party CLIs, SDKs, APIs, and MCP servers directly from your coding sessions. Reports are redacted locally and require your approval before anything is sent.
 
 ## Install
 
@@ -13,10 +13,10 @@ Requires Claude Code **2.1.80+**.
 Paste into Claude Code:
 
 ```text
-Read https://feedback-ax.vercel.app/install.md and install the feedback.ax plugin for me.
+Read https://feedback.ax/install.md and install the feedback.ax plugin for me.
 ```
 
-### Slash commands (inside Claude Code)
+### Inside Claude Code
 
 ```text
 /plugin marketplace add Polarized-Labs/feedback-ax-plugin
@@ -30,46 +30,41 @@ claude plugin marketplace add Polarized-Labs/feedback-ax-plugin
 claude plugin install feedbackax@feedback-ax
 ```
 
-See [site/install.md](site/install.md) for settings, local storage paths, and uninstall instructions.
+## How it works
 
-## How privacy and verification work
-
-1. **Hash-only during sessions:** While you work, hooks stream ~300-byte signed SHA-256 commitments (event/transcript chain heads and tool metadata). No prompts, source files, or command outputs leave your machine. Set `commitments_enabled=false` to disable even this.
-2. **Quiet by default:** Individual tool failures are recorded silently. At most once every 24 hours, at the end of a turn, if recent sessions hit tool failures, Claude gets a short reminder so it can ask whether anything was a tool bug worth reporting.
-3. **Preview and confirm before sending:** Reports are drafted locally with secrets, file contents, `.env` reads, PII, and Claude Code bookkeeping lines redacted before you preview them. A `PreToolUse` hook gates every submit command behind a permission prompt.
+1. **Stays out of your way:** When Claude runs into a third-party tool issue, it finishes or works around your task first, then asks whether you want to report it.
+2. **Privacy by default:** No prompts, source files, or command outputs leave your machine during sessions. Only lightweight verification metadata is recorded so submitted reports can be verified.
+3. **Redacted before review:** Secrets, credentials, file contents, and personal data are scrubbed locally before you see the draft preview.
+4. **Explicit approval:** Nothing is sent until you review the preview and confirm. You can also choose to send a report without session evidence.
 
 ## Commands
 
-- `/feedbackax:status` — verify the binary, endpoint, device key, upload queue, and recent sessions.
-- `/feedbackax:report` — draft, preview, and submit a report (with or without session evidence).
+- `/feedbackax:report` - Draft, preview, and submit a report manually at any time.
+- `/feedbackax:status` - Check plugin status, endpoint configuration, and recent sessions.
 
-## Repository layout
+## Configuration
 
-- `.claude-plugin/marketplace.json` — Claude Code marketplace manifest.
-- `plugins/feedbackax/` — Plugin manifest, hook definitions, POSIX shell wrappers, and skills.
-- `cli/` — Zero-dependency TypeScript CLI (`core/` wire protocol and `src/` hooks, redactor, verifier, uploader), compiled into standalone platform binaries on release.
-- `site/install.md` — Install instructions (human and one-prompt agent guide).
+Configure options at install time (`--config key=value`) or later via `/plugin`:
 
-## Development
+| Option | Default | Description |
+| --- | --- | --- |
+| `commitments_enabled` | `true` | Record lightweight verification metadata during sessions. Set to `false` to stay offline until you send a report. |
+| `submit_mode` | `ask` | `ask` prompts before every submission; `never` disables feedback offers. |
+| `endpoint` | `https://feedback.ax` | Custom API endpoint (for staging or self-hosted deployments). |
 
-```sh
-cd cli
-npm install
-npm run typecheck
-npm test
-```
-
-Validate manifests with the Claude CLI:
+## Uninstall
 
 ```sh
-claude plugin validate . --strict
-claude plugin validate ./plugins/feedbackax --strict
+claude plugin uninstall feedbackax@feedback-ax
+claude plugin marketplace remove feedback-ax
 ```
+
+See [site/install.md](site/install.md) for full install and uninstall details.
 
 ## Security
 
-See [SECURITY.md](SECURITY.md) for vulnerability reporting and our threat model.
+See [SECURITY.md](SECURITY.md) for our privacy model and vulnerability reporting.
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT. See [LICENSE](LICENSE).
