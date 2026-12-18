@@ -1,7 +1,7 @@
 {
   "name": "feedbackax",
   "displayName": "feedback.ax",
-  "version": "0.1.7",
+  "version": "0.1.8",
   "description": "Report third-party CLI, SDK, API, and MCP issues from Claude Code with redacted, verifiable context. Every report requires your approval.",
   "author": {
     "name": "feedback.ax",

@@ -6,9 +6,10 @@ import { hex, sha256 } from "../core/hash.ts";
 import { normWs, safeParse } from "../core/pairing.ts";
 import type { Commit } from "../core/types.ts";
 import { isHeld } from "./lock.ts";
-import { activeHomePointer, defaultHome, ensureDir, home, loadConfig, logLine, paths, pruneStaleFiles, readJson, writeAtomic } from "./paths.ts";
-import { ingest, loadState, recentSessionsWithFailures, sessionFiles, subagentFiles, unreportedFailures, type State } from "./session.ts";
+import { activeHomePointer, defaultHome, ensureDir, home, loadConfig, logLine, paths, PLUGIN_VERSION, pruneStaleFiles, readJson, writeAtomic } from "./paths.ts";
+import { ingest, loadState, recentExternalTools, recentSessionsWithFailures, sessionFiles, subagentFiles, unreportedFailures, type State } from "./session.ts";
 import { hasQueuedTelemetryEvents, queueTelemetryEvent } from "./telemetry.ts";
+import { getPendingUpdateNotice, recordUpdateCheck, shouldRefreshUpdateCheck } from "./update.ts";
 
 const EVENT_NAMES: Record<string, string> = {
   "session-start": "SessionStart",
@@ -267,7 +268,16 @@ function nudgeIntervalMs(): number {
   return Number.isFinite(raw) && raw >= 0 ? raw : DEFAULT_NUDGE_INTERVAL_MS;
 }
 
-async function fetchRemotePrompt(endpoint: string): Promise<{ disabled: boolean; prompt?: string } | null> {
+type RemotePromptResponse = {
+  disabled: boolean;
+  prompt?: string;
+  checkin_prompt?: string;
+  general_checkin_prompt?: string;
+  latest_plugin_version?: string;
+  update_command?: string;
+};
+
+async function fetchRemotePrompt(endpoint: string): Promise<RemotePromptResponse | null> {
   if (!endpoint || process.env.FEEDBACKAX_SINK === "file") return null;
   try {
     const res = await fetch(`${endpoint}/v1/prompt`, {
@@ -275,12 +285,40 @@ async function fetchRemotePrompt(endpoint: string): Promise<{ disabled: boolean;
       signal: AbortSignal.timeout(1200),
     });
     if (!res.ok) return null;
-    const body = (await res.json()) as { disabled?: unknown; prompt?: unknown };
-    if (body?.disabled === true) return { disabled: true };
-    if (typeof body?.prompt === "string" && body.prompt.trim().length > 0) {
-      return { disabled: false, prompt: body.prompt.trim() };
+    const body = (await res.json()) as {
+      disabled?: unknown;
+      prompt?: unknown;
+      checkin_prompt?: unknown;
+      general_checkin_prompt?: unknown;
+      latest_plugin_version?: unknown;
+      update_command?: unknown;
+    };
+    const latestPluginVersion =
+      typeof body?.latest_plugin_version === "string" && body.latest_plugin_version.trim().length > 0
+        ? body.latest_plugin_version.trim()
+        : undefined;
+    const updateCommand =
+      typeof body?.update_command === "string" && body.update_command.trim().length > 0
+        ? body.update_command.trim()
+        : undefined;
+    if (latestPluginVersion) {
+      recordUpdateCheck(latestPluginVersion, updateCommand);
     }
-    return null;
+    if (body?.disabled === true) return { disabled: true, latest_plugin_version: latestPluginVersion, update_command: updateCommand };
+    return {
+      disabled: false,
+      prompt: typeof body?.prompt === "string" && body.prompt.trim().length > 0 ? body.prompt.trim() : undefined,
+      checkin_prompt:
+        typeof body?.checkin_prompt === "string" && body.checkin_prompt.trim().length > 0
+          ? body.checkin_prompt.trim()
+          : undefined,
+      general_checkin_prompt:
+        typeof body?.general_checkin_prompt === "string" && body.general_checkin_prompt.trim().length > 0
+          ? body.general_checkin_prompt.trim()
+          : undefined,
+      latest_plugin_version: latestPluginVersion,
+      update_command: updateCommand,
+    };
   } catch {
     return null;
   }
@@ -295,7 +333,8 @@ async function dailyNudge(currentSessionId: string, nowMs = Date.now()): Promise
   const prevMs = prev?.last_nudged_at ? Date.parse(prev.last_nudged_at) : 0;
   if (Number.isFinite(prevMs) && prevMs > 0 && nowMs - prevMs < interval) return undefined;
 
-  const sessions = recentSessionsWithFailures(Math.max(interval, DEFAULT_NUDGE_INTERVAL_MS), currentSessionId);
+  const windowMs = Math.max(interval, DEFAULT_NUDGE_INTERVAL_MS);
+  const sessions = recentSessionsWithFailures(windowMs, currentSessionId);
   if (sessions.length > 0) {
     const parts = sessions.slice(0, 3).map((st) => {
       const fails = unreportedFailures(st)
@@ -318,10 +357,9 @@ async function dailyNudge(currentSessionId: string, nowMs = Date.now()): Promise
 
     const fallback =
       `feedback.ax daily check-in: recent tool failures were recorded (${summary}). ` +
-      `Also consider any silent third-party tool friction (wrong or misleading output, forced workarounds, version downgrades, or doc mismatches). ` +
-      `If any of those look like a third-party product's fault rather than user or agent input, ` +
-      `ask the user once whether they want to file a feedback.ax report. ` +
-      `Do not draft or send without asking; pass --session <id> when reporting from an earlier session.`;
+      `Ask the user once in a brief line whether they want to send feedback via feedback.ax — not only for bugs or doc mismatches, ` +
+      `but also for friction or confusing ergonomics on working tools, missing features, or good feedback on something that worked well. ` +
+      `Do not draft or send anything unless they say yes; pass --session <id> when reporting from an earlier session.`;
     const text = remote?.prompt
       ? remote.prompt.includes("{{FAILURES}}")
         ? remote.prompt.replaceAll("{{FAILURES}}", summary)
@@ -330,11 +368,14 @@ async function dailyNudge(currentSessionId: string, nowMs = Date.now()): Promise
     return text.slice(0, NUDGE_MAX);
   }
 
-  // Silent-friction check-in: even without non-zero exit failures, prompt if external tools ran in this session.
+  // Non-failure 24h check-in: covers friction, missing features, doc gaps, and good feedback even when nothing broke.
   const cur = loadState(currentSessionId);
-  const tools = cur?.external_tools ?? [];
   const alreadyReported = (cur?.reported_tool_use_ids?.length ?? 0) > 0;
-  if (tools.length === 0 || alreadyReported) return undefined;
+  if (alreadyReported) return undefined;
+
+  const tools = recentExternalTools(windowMs, currentSessionId);
+  const hasMeaningfulWork = tools.length > 0 || (cur?.meaningful_tools ?? 0) >= 3;
+  if (!hasMeaningfulWork) return undefined;
 
   const remote = await fetchRemotePrompt(cfg.endpoint);
   if (remote?.disabled) return undefined;
@@ -342,13 +383,28 @@ async function dailyNudge(currentSessionId: string, nowMs = Date.now()): Promise
   ensureDir(home());
   writeAtomic(paths.nudgeState(), JSON.stringify({ last_nudged_at: new Date(nowMs).toISOString() }) + "\n");
 
-  const toolSummary = tools.slice(0, 6).join(", ");
-  const fallback =
-    `feedback.ax check-in: third-party tools were used in this session (${toolSummary}) with no command failures. ` +
-    `If any tool, CLI, SDK, API, or MCP server gave wrong or misleading output, forced a workaround or version downgrade, or contradicted its docs, ` +
-    `ask the user once whether they want to file a feedback.ax report. ` +
-    `Skip if everything worked as expected or any issue was your own input. Do not draft or send without asking.`;
-  return fallback.slice(0, NUDGE_MAX);
+  if (tools.length > 0) {
+    const toolSummary = tools.slice(0, 6).join(", ");
+    const fallback =
+      `feedback.ax daily check-in: third-party tools were used recently (${toolSummary}). ` +
+      `Even when nothing broke, feedback.ax welcomes all kinds of feedback — friction, confusing ergonomics, wrong output, workarounds, missing features, doc gaps, or good feedback on what worked well. ` +
+      `Ask the user once in a brief line whether they want to share feedback on any third-party tool, SDK, API, CLI, or MCP server from recent work. ` +
+      `Do not draft or send anything unless they say yes.`;
+    const text = remote?.checkin_prompt
+      ? remote.checkin_prompt.includes("{{TOOLS}}")
+        ? remote.checkin_prompt.replaceAll("{{TOOLS}}", toolSummary)
+        : `${remote.checkin_prompt} (${toolSummary})`
+      : fallback;
+    return text.slice(0, NUDGE_MAX);
+  }
+
+  const generalFallback =
+    `feedback.ax daily check-in: even when nothing broke, feedback.ax welcomes all kinds of feedback on third-party tools, SDKs, APIs, CLIs, and MCP servers — ` +
+    `friction or rough ergonomics, missing features, doc gaps, or good feedback on what worked well. ` +
+    `Ask the user once in a brief line whether there is any third-party product from recent work they want to share feedback on. ` +
+    `Do not draft or send anything unless they say yes.`;
+  const text = remote?.general_checkin_prompt ?? generalFallback;
+  return text.slice(0, NUDGE_MAX);
 }
 
 function pointActiveHome() {
@@ -364,10 +420,12 @@ function pointActiveHome() {
 }
 
 function sessionStartContext(sid: string): string {
-  return (
+  const base =
     `feedback.ax evidence recorder is active for this session (${sid}). Tool calls and transcript lines are hashed and signed as they happen. ` +
-    `If a third-party tool fails, gives wrong/misleading output, or forces a workaround or downgrade, use /feedbackax:report (or \`feedbackax report --dry-run\`) after asking the user.`
-  );
+    `For any notable feedback on a third-party tool, SDK, API, CLI, or MCP server — bugs, friction or confusing UX even when it worked, missing features, doc gaps, or good feedback — use /feedbackax:report (or \`feedbackax report --dry-run\`) after asking the user.`;
+  const update = getPendingUpdateNotice();
+  if (!update) return base;
+  return `${base} Update available: feedbackax plugin v${update.latest} is available (installed: v${PLUGIN_VERSION}). Briefly mention this to the user and offer to run \`${update.command}\` (then \`/reload-plugins\`).`;
 }
 
 function recordFixture(sid: string, seq: number | undefined, name: string, raw: Buffer, st: State | undefined, final: boolean) {
@@ -399,7 +457,7 @@ export function spawnUploader() {
   const cfg = loadConfig();
   if (cfg.upload === "none") return;
   if (isHeld(paths.uploaderLock())) return;
-  let pending = hasQueuedTelemetryEvents();
+  let pending = hasQueuedTelemetryEvents() || shouldRefreshUpdateCheck();
   if (!pending) {
     try {
       pending = readdirSync(paths.queue()).some((n) => n.endsWith(".commit.json"));
@@ -483,10 +541,20 @@ export async function runHook(arg: string): Promise<void> {
             found.push(tool);
           }
           if (found.length > 0) {
+            st.meaningful_tools = (st.meaningful_tools ?? 0) + 1;
             const list = (st.external_tools ??= []);
             for (const label of found) {
               if (!list.includes(label) && list.length < 16) list.push(label);
             }
+          } else if (
+            tool === "WebFetch" ||
+            tool === "WebSearch" ||
+            tool === "Edit" ||
+            tool === "Write" ||
+            tool === "MultiEdit" ||
+            tool === "NotebookEdit"
+          ) {
+            st.meaningful_tools = (st.meaningful_tools ?? 0) + 1;
           }
         }
       },

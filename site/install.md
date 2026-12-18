@@ -66,6 +66,15 @@ Configured at install time (`--config key=value`) or later via `/plugin`:
 - `/feedbackax:report` - Draft, preview, and submit a product report.
 - `/feedbackax:status` - Check plugin status, version, endpoint, and recent sessions.
 
+## Updating
+
+```sh
+claude plugin marketplace update feedback-ax
+claude plugin update feedbackax@feedback-ax
+```
+
+Then run `/reload-plugins` (or start a new Claude Code session). You can also enable automatic background updates in Claude Code under `/plugin` → **Marketplaces** → **feedback-ax**.
+
 ## Uninstall
 
 ```sh

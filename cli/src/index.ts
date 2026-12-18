@@ -15,6 +15,7 @@ const lazy = {
   sign: () => import("../core/sign.ts"),
   logs: () => import("./logs.ts"),
   telemetry: () => import("./telemetry.ts"),
+  update: () => import("./update.ts"),
 };
 
 const USAGE = `feedbackax ${PLUGIN_VERSION} - Official CLI for feedback.ax
@@ -160,11 +161,17 @@ async function main(argv: string[]): Promise<number> {
         })
         .filter((x): x is NonNullable<typeof x> => x !== null);
 
+      const { getAvailableUpdate } = await lazy.update();
+      const updateAvailable = getAvailableUpdate();
+
       if (values.json) {
-        console.log(JSON.stringify({ version: PLUGIN_VERSION, home: home(), endpoint: cfg.endpoint, upload: cfg.upload, submit_mode: cfg.submit_mode, device: dev ?? null, queue: { pending: q, dead }, sessions }, null, 2));
+        console.log(JSON.stringify({ version: PLUGIN_VERSION, update_available: updateAvailable, home: home(), endpoint: cfg.endpoint, upload: cfg.upload, submit_mode: cfg.submit_mode, device: dev ?? null, queue: { pending: q, dead }, sessions }, null, 2));
         return 0;
       }
-      console.log(`version ${PLUGIN_VERSION}\nhome ${home()}\nendpoint ${cfg.endpoint} (upload: ${cfg.upload}, submit_mode: ${cfg.submit_mode})\ndevice ${dev ? `${dev.key_id} ${dev.alg} ${dev.key_type}` : "none"}\nqueue ${q} pending, ${dead} dead`);
+      console.log(`version ${PLUGIN_VERSION}${updateAvailable ? ` (update available: ${updateAvailable.latest})` : ""}\nhome ${home()}\nendpoint ${cfg.endpoint} (upload: ${cfg.upload}, submit_mode: ${cfg.submit_mode})\ndevice ${dev ? `${dev.key_id} ${dev.alg} ${dev.key_type}` : "none"}\nqueue ${q} pending, ${dead} dead`);
+      if (updateAvailable) {
+        console.log(`update  run: ${updateAvailable.command}`);
+      }
       for (const s of sessions) {
         console.log(`session ${s.session_id}  seq ${s.seq}  commits ${s.commits} (last seq_to ${s.last_seq_to}, ${s.late_commits} late)  lines ${s.lines}  sources ${s.sources}  updated ${s.updated_at}${s.failures.length ? `  failures: ${s.failures.join(", ")}` : ""}`);
       }

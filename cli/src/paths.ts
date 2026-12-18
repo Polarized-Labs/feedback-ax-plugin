@@ -16,7 +16,7 @@ import {
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 
-export const PLUGIN_VERSION = "0.1.7";
+export const PLUGIN_VERSION = "0.1.8";
 
 const MAX_HOOK_LOG_BYTES = 2 * 1024 * 1024;
 const SESSION_RETENTION_MS = 30 * 24 * 60 * 60 * 1000;
@@ -41,6 +41,7 @@ export const paths = {
   config: () => join(home(), "config.json"),
   install: () => join(home(), "install.json"),
   nudgeState: () => join(home(), "nudge.json"),
+  updateCheck: () => join(home(), "update-check.json"),
   keysDir: () => join(home(), "keys"),
   deviceKey: () => join(home(), "keys", "device.key"),
   deviceInfo: () => join(home(), "keys", "device.json"),
