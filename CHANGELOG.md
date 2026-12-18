@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.8
+
+- Broadened the once-per-24h `Stop` check-in, `SessionStart` context, and `report` skill to invite all feedback types — not only broken commands, but also DX friction on working tools, missing features, doc gaps, and `good_feedback`.
+- Made non-failure check-ins (`checkin_prompt` and `general_checkin_prompt`) remote-configurable via `GET /v1/prompt`, scanned recent external tools across the last 24h of sessions, and added a general check-in for coding/SDK sessions without CLI commands.
+- Added background plugin update checks via `GET /v1/prompt` (`latest_plugin_version` / `update_command`, cached once per 24h in `update-check.json`), surfacing a concise update reminder on `SessionStart` and in `feedbackax status`.
+
 ## 0.1.7
 
 - Added a `windows-x64` release target (`feedbackax-windows-x64.exe`) so Git Bash users on Windows get a binary from `install-binary.sh`; previously `platform.sh` requested it but the release never published it.

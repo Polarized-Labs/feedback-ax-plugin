@@ -45,6 +45,7 @@ export type State = {
   key_id: string;
   failures: Record<string, FailureInfo>;
   external_tools?: string[];
+  meaningful_tools?: number;
   nudged: Record<string, number>;
   reported_tool_use_ids?: string[];
   created_at: string;
@@ -71,6 +72,7 @@ export function newState(sessionId: string, keyId: string): State {
     key_id: keyId,
     failures: {},
     external_tools: [],
+    meaningful_tools: 0,
     nudged: {},
     reported_tool_use_ids: [],
     created_at: now,
@@ -381,6 +383,29 @@ export function recentSessionsWithFailures(maxAgeMs: number, currentSessionId?: 
   }
   if (!currentSessionId) return states;
   return states.sort((a, b) => (a.session_id === currentSessionId ? -1 : b.session_id === currentSessionId ? 1 : 0));
+}
+
+export function recentExternalTools(maxAgeMs: number, currentSessionId?: string): string[] {
+  const cutoff = Date.now() - maxAgeMs;
+  const states: State[] = [];
+  for (const { id, mtime } of listSessionEntries()) {
+    if (mtime < cutoff) continue;
+    const st = loadState(id);
+    if (!st || (st.reported_tool_use_ids?.length ?? 0) > 0) continue;
+    if ((st.external_tools?.length ?? 0) === 0) continue;
+    states.push(st);
+  }
+  if (currentSessionId) {
+    states.sort((a, b) => (a.session_id === currentSessionId ? -1 : b.session_id === currentSessionId ? 1 : 0));
+  }
+  const out: string[] = [];
+  for (const st of states) {
+    for (const tool of st.external_tools ?? []) {
+      if (!out.includes(tool)) out.push(tool);
+      if (out.length >= 8) return out;
+    }
+  }
+  return out;
 }
 
 export type FailureRecord = {

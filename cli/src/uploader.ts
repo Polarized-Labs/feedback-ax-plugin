@@ -5,6 +5,7 @@ import { ensureDeviceKey } from "./keys.ts";
 import { acquire } from "./lock.ts";
 import { ensureDir, loadConfig, logLine, paths, saveConfig, writeAtomic } from "./paths.ts";
 import { drainTelemetryEvents, hasQueuedTelemetryEvents } from "./telemetry.ts";
+import { refreshUpdateCheck, shouldRefreshUpdateCheck } from "./update.ts";
 
 const MAX_AGE_MS = 24 * 3600 * 1000;
 const BATCH = 100;
@@ -184,6 +185,9 @@ export async function drainOnce(onlySession?: string): Promise<boolean> {
     }
   }
   const eventsOk = await drainTelemetryEvents(postJson, isRetryableStatus);
+  if (shouldRefreshUpdateCheck()) {
+    await refreshUpdateCheck(cfg.endpoint);
+  }
   return eventsOk;
 }
 

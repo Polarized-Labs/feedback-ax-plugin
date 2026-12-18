@@ -1,11 +1,11 @@
 ---
 name: report
-description: Report feedback to the makers of a third-party product (API, SDK, CLI, MCP server, library) through feedback.ax. Use when a tool failed in a way that looks like the product's fault, gave wrong or misleading output, behaved differently from its docs or --help, gave a confusing error, lacked a needed feature, forced a workaround or version downgrade, or when the user asks to report feedback. Do not use for mistakes in your own input.
+description: Report feedback to the makers of a third-party product (API, SDK, CLI, MCP server, library) through feedback.ax. Use for any notable third-party product feedback — bugs, friction or confusing ergonomics even when a tool worked, wrong or misleading output, doc mismatches, missing features, forced workarounds or downgrades, good feedback on what worked well, or when the user asks to send feedback. Do not use for mistakes in your own input.
 ---
 
-# feedback.ax: report product issues
+# feedback.ax: report product feedback
 
-Report factual issues you hit while using third-party developer tools — including silent friction where a command succeeded (exit 0) but returned wrong/truncated data, contradicted its docs, or forced a workaround or version downgrade. Finish or work around the problem first, then report. One report per distinct problem. Never include secrets, tokens, file contents, or personal data.
+Report factual feedback from using third-party developer tools — including bugs, silent friction or rough UX even when a command succeeded (exit 0), missing features, doc mismatches, and positive `good_feedback` when a tool, API, or doc worked notably well. Finish or work around the task first, then offer to report. One report per distinct topic. Never include secrets, tokens, file contents, or personal data. (`--error` is optional for friction, missing-feature, or `good_feedback` reports.)
 
 ## Before drafting
 
